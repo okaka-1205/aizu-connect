@@ -34,9 +34,7 @@ export function EventBasicsFields({
     applicationQuestions,
     setApplicationQuestions,
     eventImageFile,
-    setEventImageFile,
     eventImagePreview,
-    setEventImagePreview,
     eventImageSourceFile,
     setEventImageSourceFile,
     eventImageSourcePreview,
@@ -295,13 +293,10 @@ export function EventBasicsFields({
                 if (!file) return;
                 try {
                   validateImageSourceFile(file, "イベント画像");
-                  revokeObjectUrl(eventImagePreview);
                   revokeObjectUrl(eventImageSourcePreview);
                   const sourcePreview = URL.createObjectURL(file);
                   setEventImageSourceFile(file);
                   setEventImageSourcePreview(sourcePreview);
-                  setEventImageFile(null);
-                  setEventImagePreview(sourcePreview);
                   setNotice("");
                   setIsEventImageReviewOpen(true);
                 } catch (error) {

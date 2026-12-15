@@ -834,6 +834,10 @@ test.describe("emulator-backed role flows", () => {
     await assignments.locator("summary").click();
     await assignments.getByRole("button", { name: "企画を編集" }).click();
     await page.getByLabel("活動の概要").fill("副代表が概要だけを更新する回帰テストです。");
+    await page.getByRole("button", { name: "イベント写真", exact: true })
+      .setInputFiles(fixtureImage);
+    await page.getByRole("dialog", { name: "イベント写真の範囲を調整" })
+      .getByRole("button", { name: "選び直す" }).click();
     const progress = page.getByRole("navigation", { name: "企画作成の手順" });
     await progress.getByRole("button", { name: /開催情報/ }).click();
     await progress.getByRole("button", { name: /詳細・確認/ }).click();
