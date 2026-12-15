@@ -1320,7 +1320,16 @@ test.describe("emulator-backed role flows", () => {
     const suffix = projectSuffix(testInfo.project.name);
     const title = `E2E 開催後アンケート ${projectVariant(testInfo.project.name)}`;
     const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(error.message));
+    let reloaded = false;
+    page.on("pageerror", (error) => {
+      // WebKit reports cancelled emulator streams as page errors during reload.
+      // The saved response and the organizer's actual reads are asserted below.
+      const cancelledEmulatorStream =
+        /^\/?127\.0\.0\.1:\d+\/google\.firestore\.v1\.Firestore\/(Listen|Write)\/channel\?[^ ]+ due to access control checks\.$/;
+      if (reloaded && testInfo.project.name === "webkit" &&
+        cancelledEmulatorStream.test(error.message)) return;
+      errors.push(error.message);
+    });
     await installEngagementFailures(page);
     await login(page, studentEmail(testInfo.project.name));
     const nav = page.getByRole("navigation", { name: "メインナビゲーション" });
@@ -1364,6 +1373,7 @@ test.describe("emulator-backed role flows", () => {
     );
     expect(saved.fields?.rating?.integerValue).toBe("4");
     expect(saved.fields?.userId?.stringValue).toBe(`student-e2e-${suffix}`);
+    reloaded = true;
     await page.reload();
     await nav.getByRole("button", { name: /^活動/ }).click();
     await page.getByRole("navigation", { name: "参加履歴の表示切り替え" })

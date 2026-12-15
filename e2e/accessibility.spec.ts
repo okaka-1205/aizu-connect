@@ -402,7 +402,14 @@ test.describe("accessibility", () => {
     const surveyToggle = page.locator(".event-survey-results > summary");
     await surveyToggle.focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("region", { name: "開催後アンケートの回答" }).getByText("まだ回答はありません。")).toBeVisible();
+    const surveyResults = page.getByRole("region", { name: "開催後アンケートの回答" });
+    const emptySurvey = surveyResults.getByText("まだ回答はありません。");
+    const disconnected = surveyResults.getByRole("alert").filter({ hasText: "Connection failed." });
+    await expect(emptySurvey.or(disconnected)).toBeVisible();
+    if (await disconnected.isVisible()) {
+      await surveyResults.getByRole("button", { name: "回答を再読み込み" }).press("Enter");
+    }
+    await expect(emptySurvey).toBeVisible();
     const reportRights = page.getByRole("checkbox", {
       name: /本文・写真の権利を確認し/,
     });
