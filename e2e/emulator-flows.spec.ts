@@ -591,14 +591,15 @@ test.describe("emulator-backed role flows", () => {
     await page.getByRole("button", { name: "さらに24件を読み込む" }).click();
     await expect(page.locator(".result-count > span")).toHaveText("48件");
     await expect(pagingEvents).toHaveCount(initialEventCount);
-    for (let nextPage = 2; nextPage <= 5; nextPage += 1) {
-      await page.getByRole("button", { name: "次のページ", exact: true }).click();
+    const lastSeededEvent = page.getByRole("button", {
+      name: "E2E ページングイベント 30の詳細を見る",
+    });
+    const nextResultPage = page.getByRole("button", { name: "次のページ", exact: true });
+    for (let pageIndex = 0; pageIndex < 8 && !(await lastSeededEvent.isVisible()); pageIndex++) {
+      if (!(await nextResultPage.isEnabled())) break;
+      await nextResultPage.click();
     }
-    await expect(
-      page.getByRole("button", {
-        name: "E2E ページングイベント 30の詳細を見る",
-      }),
-    ).toBeVisible();
+    await expect(lastSeededEvent).toBeVisible();
     const titles = (await page.locator(".event-card h3").allTextContents()).sort();
     await page.locator("summary").filter({ hasText: "表示方法" }).click();
     await page.getByRole("button", { name: "日付別表示", exact: true }).click();
@@ -2117,7 +2118,8 @@ test.describe("emulator-backed role flows", () => {
     ).toBeVisible();
     await expect(reportedEvent).toBeHidden();
 
-    const directEvent = page
+    const eventList = page.getByRole("region", { name: "公開イベント管理一覧" });
+    const directEvent = eventList
       .locator(".review-row")
       .filter({ hasText: `E2E 直接削除イベント ${variant}` });
     const eventManagementSection = page.locator(".role-card").filter({
@@ -2126,8 +2128,12 @@ test.describe("emulator-backed role flows", () => {
     const loadMoreManagedEvents = eventManagementSection.getByRole("button", {
       name: "さらに50件読み込む",
     });
-    if (await loadMoreManagedEvents.isVisible()) {
+    const managedEventRows = eventList.locator(".review-row");
+    for (let load = 0; load < 4 && (await directEvent.count()) === 0; load++) {
+      if (!(await loadMoreManagedEvents.isVisible())) break;
+      const previousCount = await managedEventRows.count();
       await loadMoreManagedEvents.click();
+      await expect.poll(() => managedEventRows.count()).toBeGreaterThan(previousCount);
     }
     await expect(directEvent).toBeVisible();
     await directEvent
@@ -2184,7 +2190,10 @@ test.describe("emulator-backed role flows", () => {
     await userReportDialog
       .getByRole("button", { name: "対応済みにする" })
       .click();
-    await expect(page.getByText("通報を対応済みにしました。")).toBeVisible();
+    const suffix = projectSuffix(testInfo.project.name);
+    await expect.poll(async () =>
+      (await readFirestoreDocument(`reports/admin-user-report-${suffix}`)).fields?.status?.stringValue,
+    ).toBe("resolved");
     await expect(userReport).toBeHidden();
 
     const userOperations = page.locator(".role-card").filter({
