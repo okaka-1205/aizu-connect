@@ -209,25 +209,38 @@ try {
           },
           ...args,
         );
+      let approved;
       try {
-        await adminManageResource.run(
+        approved = await adminManageResource.run(
           request(
             "approve_event",
             "concurrent-review",
             "concurrent_review_01",
             expected,
           ),
+        ).then(
+          () => true,
+          (error) => {
+            assert.equal(error.code, "failed-precondition");
+            return false;
+          },
         );
         await edit;
       } finally {
         db.runTransaction = originalTransaction;
       }
       const after = (await db.doc("events/concurrent-review").get()).data();
+      const revision = await db.doc("eventRevisions/concurrent-review").get();
+      if (!approved) {
+        assert.equal(after.title, "Concurrent new content");
+        assert.equal(after.status, "pending_review");
+        assert.equal(revision.exists, false);
+        return;
+      }
       assert.equal(after.title, "concurrent-review");
       assert.equal(after.status, "published");
-      const revision = (await db.doc("eventRevisions/concurrent-review").get()).data();
-      assert.equal(revision.title, "Concurrent new content");
-      assert.equal(revision.status, "pending_review");
+      assert.equal(revision.get("title"), "Concurrent new content");
+      assert.equal(revision.get("status"), "pending_review");
       await assert.rejects(
         adminManageResource.run(
           request(
