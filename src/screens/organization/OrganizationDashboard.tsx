@@ -1415,12 +1415,12 @@ export function OrganizationDashboard({
             </button>
           )}
           {selectedEvent?.status==="published"&&<div className="event-tool"><EventContactButton eventId={selectedEvent.id} manager label="対象別のお知らせ・問い合わせ"/></div>}
-          {selectedEvent&&<StaffManager key={selectedEvent.id} eventId={selectedEvent.id}/>}
-          {selectedEvent&&<EventSeries key={selectedEvent.id} event={selectedEvent}/>}
-          {selectedEvent?.status==="published"&&<EventQuestionnaires key={selectedEvent.id} eventId={selectedEvent.id} owner previous={events}/>}
+          {selectedEvent&&<StaffManager key={"staff:" + selectedEvent.id} eventId={selectedEvent.id}/>}
+          {selectedEvent&&<EventSeries key={"series:" + selectedEvent.id} event={selectedEvent}/>}
+          {selectedEvent?.status==="published"&&<EventQuestionnaires key={"questionnaires:" + selectedEvent.id} eventId={selectedEvent.id} owner previous={events}/>}
           {selectedEvent && (
             <EventSurveyResults
-              key={selectedEvent.id}
+              key={"survey:" + selectedEvent.id}
               eventId={selectedEvent.id}
             />
           )}
