@@ -265,6 +265,14 @@ export const notifyEventUnavailable = onDocumentUpdated(
     }
     if (after.status === "cancelled") {
       await closeCancelledEventRoom(event.params.eventId);
+      await db.runTransaction(async (transaction) => {
+        const current = await readLiveEvent(
+          transaction, event.params.eventId, "cancelled",
+        );
+        if (current) {
+          transaction.delete(db.doc(`eventRevisions/${current.id}`));
+        }
+      });
     }
   },
 );

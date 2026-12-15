@@ -9,6 +9,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -53,10 +54,15 @@ import { useAccountDeletion } from "./hooks/useAccountDeletion";
 import { useAuthForm } from "./hooks/useAuthForm";
 import { useEventSearch } from "./hooks/useEventSearch";
 import { useNoticeState } from "./hooks/useNoticeState";
+import { useRoomDrafts } from "./hooks/useRoomDrafts";
 import { useRoomConversation } from "./hooks/useRoomConversation";
 import { useStudentNavigation } from "./hooks/useStudentNavigation";
+import { useEntry } from "./hooks/useEntry";
+import { clearEntry } from "./lib/entryLinks";
+import { EventContacts } from "./screens/shared/EventContacts";
+import { QuestionnaireNotification } from "./screens/shared/EventQuestionnaires";
+import { detachWebPush } from "./lib/webPushDevice";
 import {
-  getApplicationSubmissionError,
   getFirebaseErrorMessage,
   resolveAccountAccessGate,
   shouldAutoActivateVerifiedStudent,
@@ -64,7 +70,6 @@ import {
 } from "./lib/appLogic";
 import {
   defaultNotificationPreferences,
-  hasRequiredCommerceDisclosure,
 } from "./lib/eventUtils";
 import {
   auth,
@@ -108,7 +113,7 @@ import {
   NotificationPanel,
   ReportDialog,
 } from "./screens/shared/StudentOverlays";
-import { ApplicationDialog } from "./screens/student/ApplicationDialog";
+import { ApplicationFlow } from "./screens/student/ApplicationFlow";
 import { HomeTab, SearchTab } from "./screens/student/DiscoverTabs";
 import {
   logout,
@@ -119,7 +124,6 @@ import { hasTotpEnrollment } from "./services/mfaService";
 import type {
   ActivityRecord,
   AizuEvent,
-  ApplicationDetails,
   AppUser,
   ChatMessage,
   ChatPreference,
@@ -194,7 +198,7 @@ function App() {
   const [chatRoomQueryLimit, setChatRoomQueryLimit] = useState(50);
   const [hasMoreChatRooms, setHasMoreChatRooms] = useState(false);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
-  const [messageDraft, setMessageDraft] = useState("");
+  const {messageDraft, setMessageDraft, sendDraft} = useRoomDrafts(appUser?.uid, activeRoomId);
   const [savedSearchQueryLimit, setSavedSearchQueryLimit] = useState(
     SAVED_SEARCH_PAGE_SIZE,
   );
@@ -258,6 +262,7 @@ function App() {
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [applicationToCancel, setApplicationToCancel] =
     useState<EventApplication | null>(null);
+  const [editingApplication, setEditingApplication] = useState<EventApplication | undefined>();
   const [applicationEvent, setApplicationEvent] = useState<AizuEvent | null>(
     null,
   );
@@ -466,17 +471,18 @@ function App() {
           unsubscribeProfile?.();
           unsubscribeProfile = null;
           if (authenticatedUidRef.current !== (user?.uid ?? null)) {
+            if (authenticatedUidRef.current) clearEntry();
             authenticatedUidRef.current = user?.uid ?? null;
             verificationRefreshUidRef.current = null;
             setIsAutoActivatingStudent(false);
             setActiveTab("home");
             setSelectedEventId(null);
             setActiveRoomId(null);
-            setMessageDraft("");
             resetSearch();
             setIsNotificationOpen(false);
             setIsCreatorDashboardOpen(false);
             setApplicationEvent(null);
+            setEditingApplication(undefined);
             setApplicationToCancel(null);
             setReportTarget(null);
             setEvents([]);
@@ -674,10 +680,39 @@ function App() {
     !isAutoActivatingStudent
       ? appUser.uid
       : null;
+  const [contactNotice,setContactNotice]=useState<{eventId:string;noticeId?:string;inquiry?:boolean}|null>(null);
+  const [pollNotice,setPollNotice]=useState<{eventId:string;noticeId?:string}|null>(null);
+  const openContactNotification=(item:NotificationItem)=>{
+    if(item.targetId&&item.targetType==="event_poll"){
+      setPollNotice({eventId:item.targetId,noticeId:item.noticeId});
+      return true;
+    }
+    if(!item.targetId||!["event_notice","event_inquiry"].includes(item.targetType??""))return false;
+    setContactNotice({eventId:item.targetId,noticeId:item.noticeId,inquiry:item.targetType==="event_inquiry"});
+    return true;
+  };
+
+  const [readyStudentDataUid, setReadyStudentDataUid] = useState<string | null>(null);
+  const arrival = useEntry(
+    readyStudentDataUid === activeStudentUid && appUser?.termsVersion===TERMS_VERSION &&
+    appUser.privacyVersion===PRIVACY_VERSION && appUser.eligibilityConfirmedAt
+      ? activeStudentUid : null,
+    {
+      setTab: setActiveTab,
+      notice: setMessage,
+      openNotice: item=>openContactNotification(item),
+      openEvent: event=>{
+        setEvents(current=>[...current.filter(item=>item.id!==event.id),event]);
+        setActiveTab("search");
+        setSelectedEventId(event.id);
+      }
+    }
+  );
 
   const loadProductData = useCallback(
-    async (uid: string) => {
+    async (uid: string, cancelled: () => boolean) => {
       const data = await loadStudentDashboardData(uid);
+      if (cancelled()) return;
       const loadedEvents = data.eventPage.events;
       setEvents(loadedEvents);
       setEventPageCursor(data.eventPage.cursor);
@@ -705,6 +740,7 @@ function App() {
   );
 
   useEffect(() => {
+    setReadyStudentDataUid(null);
     if (!activeStudentUid) {
       setEvents([]);
       setSavedEventIds([]);
@@ -722,9 +758,15 @@ function App() {
       setChatPreferences([]);
       return;
     }
-    void loadProductData(activeStudentUid).catch((error) => {
-      setMessage(getFirebaseErrorMessage(error), "error");
-    });
+    let cancelled = false;
+    void loadProductData(activeStudentUid, () => cancelled)
+      .then(() => {
+        if (!cancelled) setReadyStudentDataUid(activeStudentUid);
+      })
+      .catch((error) => {
+        if (!cancelled) setMessage(getFirebaseErrorMessage(error), "error");
+      });
+    return () => { cancelled = true; };
   }, [activeStudentUid, setMessage, loadProductData, setSavedSearches]);
 
   useEffect(() => {
@@ -799,26 +841,18 @@ function App() {
 
   const openPublishedEvent = async (eventId: string) => {
     try {
-      let event = events.find((item) => item.id === eventId);
-      if (!event) {
-        const eventSnapshot = await getDoc(doc(db, "events", eventId));
-        if (!eventSnapshot.exists()) {
-          throw new Error("対象のイベントが見つかりません。");
-        }
-        const fetchedEvent = {
-          id: eventSnapshot.id,
-          ...eventSnapshot.data(),
-        } as AizuEvent;
-        if (fetchedEvent.status !== "published") {
-          throw new Error("このイベントは現在公開されていません。");
-        }
-        event = fetchedEvent;
-        setEvents((current) =>
-          current.some((item) => item.id === eventId)
-            ? current
-            : [...current, fetchedEvent],
-        );
+      const uid = auth.currentUser?.uid;
+      const snapshot = await getDocFromServer(doc(db, "events", eventId));
+      if (auth.currentUser?.uid !== uid) return false;
+      if (snapshot.data()?.status !== "published") {
+        throw new Error("このイベントは現在公開されていません。");
       }
+      const event = { ...snapshot.data(), id: snapshot.id } as AizuEvent;
+      setEvents((current) =>
+        current.some((item) => item.id === eventId)
+          ? current.map((item) => item.id === eventId ? event : item)
+          : [...current, event],
+      );
       setSelectedEventId(eventId);
       setActiveTab("search");
       return true;
@@ -927,53 +961,18 @@ function App() {
     setHasMoreSavedSearches(page.hasMore);
   };
 
-  const applyToEvent = async (
-    eventToApply: AizuEvent,
-    details: ApplicationDetails,
-  ) => {
-    if (!appUser) return;
-    if (!eventToApply.createdBy) {
-      setMessage(
-        "この活動は現在申請できません。公開済みの活動を選択してください。",
-        "error",
-      );
-      return;
-    }
-    if (!hasRequiredCommerceDisclosure(eventToApply)) {
-      setMessage(
-        "この有料イベントは法定表示の確認中です。表示が整うまで申込みできません。",
-        "error",
-      );
-      return;
-    }
-    setIsActionLoading(true);
-    setMessage("");
+  const editApplication = async (application: EventApplication) => {
     try {
-      const submitApplication = httpsCallable<
-        { eventId: string } & ApplicationDetails,
-        { applicationId: string; status: "pending" | "waitlisted" }
-      >(functions, "submitApplication");
-      const result = await submitApplication({
-        eventId: eventToApply.id,
-        ...details,
-      });
-      const applicationStatus = result.data.status;
-      setActiveRoomId(`event_${eventToApply.id}`);
-      setActiveTab(
-        applicationStatus === "waitlisted" ? "activity" : "messages",
-      );
-      setMessage(
-        applicationStatus === "waitlisted"
-          ? "キャンセル待ちに登録しました。空きが出たら通知します。"
-          : "参加申請を送信しました。全体チャットを確認できます。",
-        "success",
-      );
-    } catch (error) {
-      const recovery = getApplicationSubmissionError(error);
-      if (recovery.showActivity) setActiveTab("activity");
-      setMessage(recovery.message, recovery.tone);
-    } finally {
-      setIsActionLoading(false);
+      const snapshot = await getDocFromServer(doc(db, "events", application.eventId));
+      if (auth.currentUser?.uid !== application.studentId) return;
+      if(!snapshot.exists() || snapshot.data().status !== "published") {
+        setMessage("このイベントは現在受付していません。", "info");
+        return;
+      }
+      setEditingApplication(application);
+      setApplicationEvent({...snapshot.data(), id:snapshot.id} as AizuEvent);
+    } catch {
+      setMessage("募集内容を確認できません。通信状況や公開状況をご確認ください。", "error");
     }
   };
 
@@ -987,25 +986,24 @@ function App() {
   };
 
   const sendMessage = async () => {
-    if (!appUser || !activeRoomId || !messageDraft.trim()) return;
-    const text = messageDraft.trim().slice(0, 2000);
-    setMessageDraft("");
+    if (!appUser) return;
     try {
-      await sendChatTextMessage(
-        activeRoomId,
-        { senderId: appUser.uid, senderName: appUser.displayName },
-        text,
+      await sendDraft((roomId, text) =>
+        sendChatTextMessage(
+          roomId,
+          { senderId: appUser.uid, senderName: appUser.displayName },
+          text,
+        ),
       );
     } catch (error) {
-      setMessageDraft((current) => current || text);
       setMessage(getFirebaseErrorMessage(error), "error");
     }
   };
 
   const editMessage = useCallback(
     (chatMessage: ChatMessage, text: string) =>
-      editChatMessage(activeRoomId ?? chatMessage.roomId, chatMessage.id, text),
-    [activeRoomId],
+      editChatMessage(chatMessage.roomId, chatMessage.id, text),
+    [],
   );
   const reportChatMessage = useCallback((chatMessage: ChatMessage) => {
     setReportTarget({
@@ -1161,6 +1159,9 @@ function App() {
   };
 
   const handleLogout = async () => {
+    clearEntry();
+    setContactNotice(null);
+    setPollNotice(null);
     setEmail("");
     setPassword("");
     setShowPassword(false);
@@ -1183,9 +1184,9 @@ function App() {
     setAuthMode("login");
     setActiveTab("home");
     resetSearch();
-    setMessageDraft("");
     setIsEmailVerified(false);
     verificationRefreshUidRef.current = null;
+    await detachWebPush().catch(()=>undefined);
     await logout();
   };
 
@@ -1381,6 +1382,7 @@ function App() {
   const hasApplied = (eventId: string) =>
     applications.some((application) => application.eventId === eventId);
   const openApplicationDialog = (event: AizuEvent) => {
+    setEditingApplication(undefined);
     setSelectedEventId(null);
     setApplicationEvent(event);
   };
@@ -1582,7 +1584,9 @@ function App() {
                       : item,
                   ),
                 );
-                if (
+                if(openContactNotification(notification)) {
+                  setIsNotificationOpen(false);
+                } else if (
                   notification.targetType === "event" &&
                   notification.targetId
                 ) {
@@ -1725,13 +1729,14 @@ function App() {
           <Suspense fallback={<DeferredContentLoading />}>
             <ActivityTab
               {...{
-                applications,
+                arrival,
+                applications: arrival ? [arrival.application,...applications.filter(a=>a.id!==arrival.application.id)] : applications,
                 activities,
                 userName: appUser.displayName,
                 activityYear,
                 activityByMonth,
                 events,
-                setSelectedEventId,
+                onOpenEvent: (eventId: string) => void openPublishedEvent(eventId),
                 setActiveTab,
                 onOpenMessages: (eventId: string) => {
                   const room = chatRooms.find(
@@ -1741,6 +1746,7 @@ function App() {
                   if (room) selectChatRoom(room.id);
                   setActiveTab("messages");
                 },
+                onEditApplication: editApplication,
                 onCancelApplication: setApplicationToCancel,
                 onCheckIn: (application: EventApplication, code: string) =>
                   checkInApplication(application, code),
@@ -1783,7 +1789,7 @@ function App() {
               onEditMessage={editMessage}
               onDeleteMessage={(chatMessage) =>
                 deleteChatMessage(
-                  activeRoomId ?? chatMessage.roomId,
+                  chatMessage.roomId,
                   chatMessage.id,
                 )
               }
@@ -1881,15 +1887,33 @@ function App() {
           }
         />
       )}
+      {contactNotice&&<EventContacts key={contactNotice.eventId+contactNotice.noticeId} eventId={contactNotice.eventId} noticeId={contactNotice.noticeId} start={contactNotice.inquiry?"inquiries":"notices"} onClose={()=>setContactNotice(null)}/>}
+      {pollNotice&&<QuestionnaireNotification key={pollNotice.eventId+"_"+pollNotice.noticeId}
+        eventId={pollNotice.eventId} selectedId={pollNotice.noticeId} close={()=>setPollNotice(null)}/>}
       {applicationEvent && (
-        <ApplicationDialog
-          event={applicationEvent}
-          isSubmitting={isActionLoading}
-          onClose={() => setApplicationEvent(null)}
-          onSubmit={(details) => {
-            const eventToApply = applicationEvent;
+        <ApplicationFlow
+          key={appUser.uid + ":" + applicationEvent.id}
+          initialEvent={applicationEvent}
+          userId={appUser.uid}
+          editing={editingApplication}
+          onClose={() => {setApplicationEvent(null);setEditingApplication(undefined);}}
+          onSuccess={(status) => {
             setApplicationEvent(null);
-            void applyToEvent(eventToApply, details);
+            setEditingApplication(undefined);
+            if(status === "updated") {
+              setMessage("回答を訂正しました。参加状態は変わりません。", "success");
+              return;
+            }
+            if(status === "received") {
+              setActiveTab("activity");
+              setMessage("申込の受付記録を確認しました。参加履歴をご確認ください。","success");
+              return;
+            }
+            setActiveRoomId(`event_${applicationEvent.id}`);
+            setActiveTab(status === "waitlisted" ? "activity" : "messages");
+            setMessage(status === "waitlisted"
+              ? "キャンセル待ちに登録しました。空きが出たら通知します。"
+              : "参加申請を送信しました。全体チャットを確認できます。","success");
           }}
         />
       )}

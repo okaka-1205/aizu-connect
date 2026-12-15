@@ -8,6 +8,8 @@ import {
   getAggregateFromServer,
   getCountFromServer,
   getDoc,
+  getDocFromServer,
+  runTransaction,
   getDocs,
   limit,
   orderBy,
@@ -27,6 +29,13 @@ import type {
   EventSurveyResponse,
 } from "../types/domain";
 
+export const loadOwnSurvey = async (userId: string, eventId: string) => {
+  const snapshot = await getDocFromServer(doc(db,"eventSurveys",eventId,"responses",userId));
+  if (!snapshot.exists()) return null;
+  const data = snapshot.data() as EventSurveyResponse;
+  return {rating:data.rating,comment:data.comment,recommend:data.wouldRecommend};
+};
+
 export const saveEventSurvey = (
   userId: string,
   eventId: string,
@@ -34,9 +43,10 @@ export const saveEventSurvey = (
   comment: string,
   wouldRecommend: boolean,
 ) =>
-  setDoc(
-    doc(db, "eventSurveys", eventId, "responses", userId),
-    {
+  runTransaction(db,async transaction=>{
+    const ref = doc(db, "eventSurveys", eventId, "responses", userId);
+    if((await transaction.get(ref)).exists()) throw new Error("回答済みです。画面を再読み込みしてください。");
+    transaction.set(ref,{
       eventId,
       userId,
       rating: Math.max(1, Math.min(5, Math.round(rating))),
@@ -44,9 +54,8 @@ export const saveEventSurvey = (
       wouldRecommend,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    },
-    { merge: true },
-  );
+    });
+  });
 
 export const EVENT_SURVEY_PAGE_SIZE = 50;
 

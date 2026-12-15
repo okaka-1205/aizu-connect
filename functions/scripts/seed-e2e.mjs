@@ -802,6 +802,10 @@ for (const variant of variantKeys) {
       createdAt: Timestamp.fromMillis(now.getTime() + 2_000),
     },
   );
+  batch.set(
+    db.doc(`chatRooms/event_${accessibilityCheckInEventId}/members/${isolatedStudentId}`),
+    { userId: isolatedStudentId, role: "student", displayName: "E2E 学生", joinedAt: timestamp },
+  );
   batch.set(db.doc(`eventCheckIns/${accessibilityCheckInEventId}`), {
     eventId: accessibilityCheckInEventId,
     organizerId: organization.organizationId,

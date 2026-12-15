@@ -22,6 +22,7 @@ export const runPurgeExpiredLegalRecords = async (
   for (const [collectionName, countDeletion] of [
     ["thirdPartyProvisionLogs", () => (deletedProvisionLogs += 1)],
     ["checkInAttempts", () => (deletedCheckInAttempts += 1)],
+    ["pushReceipts", () => undefined],
   ] as const) {
     let hasExpiredRecords = true;
     while (hasExpiredRecords) {
@@ -124,7 +125,8 @@ export const runSendEventReminders = async (
             const studentId = preference.application.studentId;
             notificationsAttempted += 1;
             await createNotificationOnce(
-              reminderNotificationPath(eventDocument.id, studentId, bucket),
+              reminderNotificationPath(eventDocument.id, studentId, bucket,
+                eventData.scheduleRevision ?? 0),
               {
                 recipientId: studentId,
                 type: "event_reminder",
@@ -145,7 +147,9 @@ export const runSendEventReminders = async (
                 );
                 return (
                   current?.application.data()?.status === "confirmed" &&
-                  current?.event.data()?.status === "published"
+                  current?.event.data()?.status === "published" &&
+                  (current?.event.data()?.scheduleRevision ?? 0) ===
+                    (eventData.scheduleRevision ?? 0)
                 );
               },
             );

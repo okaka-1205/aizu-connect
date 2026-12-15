@@ -1,3 +1,4 @@
+import { questionOptionError } from "../../../lib/applicationForms";
 import { ChevronRight, FileText, Plus } from "lucide-react";
 import { Field } from "../../../components/Field";
 import { eventTemplates } from "../../../config/events";
@@ -171,8 +172,11 @@ export function EventBasicsFields({
                 <option value="checkbox">確認チェック</option>
               </select>
               {question.type === "select" && (
+                <div className="application-question-options">
                 <input
-                  className="application-question-options"
+                  ref={node=>node?.setCustomValidity(questionOptionError(question.options))}
+                  required
+                  aria-describedby={`question-options-${index}`}
                   aria-label={`申込質問${index + 1}の選択肢`}
                   placeholder="選択肢をカンマ区切りで入力"
                   value={(question.options ?? []).join(",")}
@@ -182,17 +186,17 @@ export function EventBasicsFields({
                         item.id === question.id
                           ? {
                               ...item,
-                              options: event.target.value
-                                .split(",")
-                                .map((value) => value.trim())
-                                .filter(Boolean)
-                                .slice(0, 8),
+                              options: event.target.value.split(","),
                             }
                           : item,
                       ),
                     )
                   }
                 />
+                <small id={`question-options-${index}`} className={questionOptionError(question.options) ? "form-hint-error" : ""}>
+                  {questionOptionError(question.options) || "半角カンマで区切って2〜8件、各80文字以内"}
+                </small>
+                </div>
               )}
               <label className="application-question-toggle">
                 <input

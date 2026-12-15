@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 import {
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -102,7 +101,13 @@ export function MessagesTab({
       : "";
   }, [activeRoom?.id, draft]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setEditingMessageId(null);
+    setEditingMessageText("");
+    setMessageToDelete(null);
+  }, [activeRoomId, currentUserId]);
+
+  useLayoutEffect(() => {
     setPinnedDraft(activeRoom?.pinnedMessage ?? "");
     setNoticeDraft(activeRoom?.organizerNotice ?? "");
     setIsMetaEditing(false);

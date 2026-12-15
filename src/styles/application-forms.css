@@ -1,0 +1,14 @@
+.application-optional {
+  border: 1px solid #c7d6d1;
+  padding: 12px 14px;
+  border-radius: 12px;
+  font-size: 14px;
+  color: #24433d;
+}
+.application-optional summary { cursor: pointer; font-weight: 650; }
+.application-optional .field { margin-top: 14px; }
+.application-review-summary span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.form-hint-error { color: #a32919; font-size: 14px; overflow-wrap: anywhere; }
+.detail-deadline { font-size: 14px; color: #355452; }
+.application-question-options { display: grid; gap: 4px; }
+.application-question-options input { width: 100%; min-width: 0; }

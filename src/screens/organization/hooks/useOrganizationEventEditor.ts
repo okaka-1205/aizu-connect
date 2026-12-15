@@ -12,6 +12,7 @@ import {
   preferredScrollBehavior,
   revokeObjectUrl,
 } from "../../../lib/eventUtils";
+import { deadlineError, questionOptionError, tokyoTime, trimQuestions } from "../../../lib/applicationForms";
 import { db, functions } from "../../../lib/firebase";
 import { uploadImage } from "../../../lib/storage";
 import type {
@@ -23,7 +24,6 @@ import type {
 
 export function useOrganizationEventEditor({
   appUser,
-  events,
   organizationName,
   loadEvents,
   showOrganizationView,
@@ -31,7 +31,6 @@ export function useOrganizationEventEditor({
   setNotice,
 }: {
   appUser: AppUser;
-  events: AizuEvent[];
   organizationName: string;
   loadEvents: () => Promise<void>;
   showOrganizationView: (view: "create" | "events") => void;
@@ -39,10 +38,12 @@ export function useOrganizationEventEditor({
   setNotice: SetNotice;
 }) {
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
+  const originalDeadlines=useRef<Pick<AizuEvent,"applicationDeadline"|"cancellationDeadline">>({});
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
   const [location, setLocation] = useState("会津若松市");
   const [startAtInput, setStartAtInput] = useState("");
+  const [applicationDeadlineInput, setApplicationDeadlineInput] = useState("");
   const [endAtInput, setEndAtInput] = useState("");
   const [capacity, setCapacity] = useState(20);
   const [category, setCategory] = useState("交流・コミュニティ");
@@ -135,6 +136,10 @@ export function useOrganizationEventEditor({
   };
 
   const beginEditEvent = (event: AizuEvent) => {
+    originalDeadlines.current = {
+      applicationDeadline:event.applicationDeadline,
+      cancellationDeadline:event.cancellationDeadline,
+    };
     showOrganizationView("create");
     revokeObjectUrl(eventImagePreview);
     revokeObjectUrl(eventImageSourcePreview);
@@ -185,7 +190,8 @@ export function useOrganizationEventEditor({
     setBeginnerLevel(event.beginnerLevel ?? "誰でも歓迎");
     setTakeawayText((event.takeaways ?? defaultTakeaways).join("\n"));
     setApplicationQuestions(event.applicationQuestions ?? []);
-    setCancellationDeadlineInput(toDateTimeInput(event.cancellationDeadline));
+    setCancellationDeadlineInput(toDateTimeInput(event.cancellationDeadline ?? undefined));
+    setApplicationDeadlineInput(toDateTimeInput(event.applicationDeadline ?? undefined));
     setEventImageFile(null);
     setEventImagePreview(event.imageUrl);
     setEventImageSourceFile(null);
@@ -239,6 +245,7 @@ export function useOrganizationEventEditor({
     setTakeawayText("");
     setApplicationQuestions([]);
     setCancellationDeadlineInput("");
+    setApplicationDeadlineInput("");
     setEventImageFile(null);
     setEventImagePreview(eventTemplates[0].imageUrl);
     setEventImageSourceFile(null);
@@ -256,10 +263,12 @@ export function useOrganizationEventEditor({
     setTitle(`${event.title}（複製）`.slice(0, 80));
     setStartAtInput("");
     setEndAtInput("");
+    setCancellationDeadlineInput("");
+    setApplicationDeadlineInput("");
     setEventImageFile(null);
     setEventImagePreview(duplicateTemplate.imageUrl);
     setNotice(
-      "イベントを複製しました。写真と開催日時を確認して申請してください。",
+      "イベントを複製しました。写真・開催日時・各締切を確認して申請してください。",
       "info",
     );
   };
@@ -318,6 +327,7 @@ export function useOrganizationEventEditor({
             ? (draft.applicationQuestions as ApplicationQuestion[])
             : [],
         );
+        setApplicationDeadlineInput(String(draft.applicationDeadlineInput ?? ""));
         setCancellationDeadlineInput(
           String(draft.cancellationDeadlineInput ?? ""),
         );
@@ -369,6 +379,7 @@ export function useOrganizationEventEditor({
       takeawayText,
       applicationQuestions,
       cancellationDeadlineInput,
+      applicationDeadlineInput,
       feeType,
       feeAmount,
       commercialSellerName,
@@ -440,6 +451,7 @@ export function useOrganizationEventEditor({
     takeawayText,
     applicationQuestions,
     cancellationDeadlineInput,
+    applicationDeadlineInput,
     templateKey,
     title,
     weatherPolicy,
@@ -475,7 +487,7 @@ export function useOrganizationEventEditor({
       );
       return;
     }
-    const startAtDate = new Date(startAtInput);
+    const startAtDate = tokyoTime(startAtInput);
     if (Number.isNaN(startAtDate.getTime())) {
       setNotice("開催日時の形式を確認してください。", "error");
       return;
@@ -485,7 +497,7 @@ export function useOrganizationEventEditor({
       return;
     }
     const endAtDate = endAtInput
-      ? new Date(endAtInput)
+      ? tokyoTime(endAtInput)
       : new Date(startAtDate.getTime() + 2 * 60 * 60 * 1000);
     if (
       Number.isNaN(endAtDate.getTime()) ||
@@ -512,6 +524,27 @@ export function useOrganizationEventEditor({
       );
       return;
     }
+    const deadline=(input:string, saved:AizuEvent["applicationDeadline"])=>{
+      if(!input)return {millis:undefined,error:""};
+      const retained=editingEventId&&saved&&input===toDateTimeInput(saved);
+      const millis=retained?saved.toMillis():tokyoTime(input).getTime();
+      return {millis,error:retained&&millis<startAtDate.getTime()?
+        "":deadlineError(input,startAtInput)};
+    };
+    const applicationDeadline=deadline(applicationDeadlineInput,originalDeadlines.current.applicationDeadline);
+    const cancellationDeadline=deadline(cancellationDeadlineInput,originalDeadlines.current.cancellationDeadline);
+    const deadlineProblem = applicationDeadline.error||cancellationDeadline.error;
+    if(deadlineProblem){
+      setEventFormStep(2);
+      setNotice(deadlineProblem,"error");
+      return;
+    }
+    const invalidOptions = applicationQuestions.find(q=>q.type==="select"&&questionOptionError(q.options));
+    if(invalidOptions){
+      setEventFormStep(1);
+      setNotice(questionOptionError(invalidOptions.options),"error");
+      return;
+    }
     setIsLoading(true);
     setEventImageUploadProgress(eventImageFile ? 0 : null);
     setNotice("");
@@ -522,10 +555,9 @@ export function useOrganizationEventEditor({
         .map((item) => item.trim())
         .filter(Boolean)
         .slice(0, 3);
-      const currentEvent = events.find((item) => item.id === eventId);
-      const templateImage =
-        eventTemplates.find((template) => template.key === templateKey)
-          ?.imageUrl ?? eventTemplates[0].imageUrl;
+      const retainedImage = editingEventId && eventImagePreview &&
+        !eventImagePreview.startsWith("blob:") ? eventImagePreview : undefined;
+      const templateImage = selectedTemplate.imageUrl;
       const imageUrl = eventImageFile
         ? await uploadImage(
             eventImageFile,
@@ -533,7 +565,7 @@ export function useOrganizationEventEditor({
             setEventImageUploadProgress,
           )
         : new URL(
-            currentEvent?.imageUrl ?? templateImage,
+            retainedImage ?? templateImage,
             window.location.origin,
           ).toString();
       if (!imageUrl) {
@@ -578,9 +610,8 @@ export function useOrganizationEventEditor({
         accessInfo: accessInfo.trim().slice(0, 300),
         bringItems: bringItems.trim().slice(0, 300),
         cancellationPolicy: cancellationPolicy.trim().slice(0, 500),
-        cancellationDeadlineMillis: cancellationDeadlineInput
-          ? new Date(cancellationDeadlineInput).getTime()
-          : undefined,
+        applicationDeadlineMillis:applicationDeadline.millis,
+        cancellationDeadlineMillis:cancellationDeadline.millis,
         weatherPolicy: weatherPolicy.trim().slice(0, 500),
         accessibility: accessibility.trim().slice(0, 500),
         contactMethod: contactMethod.trim().slice(0, 300),
@@ -591,7 +622,7 @@ export function useOrganizationEventEditor({
         takeaways,
         organizerDescription: organizerDescription.trim().slice(0, 500),
         organizerExperience: organizerExperience.trim().slice(0, 300),
-        applicationQuestions,
+        applicationQuestions: trimQuestions(applicationQuestions),
       };
       const savePlan = httpsCallable<
         {
@@ -625,8 +656,8 @@ export function useOrganizationEventEditor({
   };
 
   const buildPreviewEvent = (): AizuEvent => {
-    const previewStartAt = startAtInput ? new Date(startAtInput) : undefined;
-    const previewEndAt = endAtInput ? new Date(endAtInput) : undefined;
+    const previewStartAt = startAtInput ? tokyoTime(startAtInput) : undefined;
+    const previewEndAt = endAtInput ? tokyoTime(endAtInput) : undefined;
     return {
       id: editingEventId ?? "preview",
       title: title.trim() || "イベント名",
@@ -634,7 +665,7 @@ export function useOrganizationEventEditor({
       category,
       location: location.trim() || "会津若松市",
       startAtLabel: startAtInput
-        ? formatEventStart(startAtInput)
+        ? formatEventStart(tokyoTime(startAtInput).toISOString())
         : "日時未設定",
       startAt:
         previewStartAt && Number.isFinite(previewStartAt.getTime())
@@ -643,6 +674,7 @@ export function useOrganizationEventEditor({
       endAtLabel:
         previewEndAt && Number.isFinite(previewEndAt.getTime())
           ? new Intl.DateTimeFormat("ja-JP", {
+              timeZone: "Asia/Tokyo",
               hour: "numeric",
               minute: "2-digit",
             }).format(previewEndAt)
@@ -658,10 +690,11 @@ export function useOrganizationEventEditor({
       accessInfo,
       bringItems,
       cancellationPolicy,
+      applicationDeadline: applicationDeadlineInput ? Timestamp.fromDate(tokyoTime(applicationDeadlineInput)) : undefined,
       cancellationDeadline:
         cancellationDeadlineInput &&
-        Number.isFinite(new Date(cancellationDeadlineInput).getTime())
-          ? Timestamp.fromDate(new Date(cancellationDeadlineInput))
+        Number.isFinite(tokyoTime(cancellationDeadlineInput).getTime())
+          ? Timestamp.fromDate(tokyoTime(cancellationDeadlineInput))
           : undefined,
       weatherPolicy,
       accessibility,
@@ -751,6 +784,8 @@ export function useOrganizationEventEditor({
     setApplicationQuestions,
     cancellationDeadlineInput,
     setCancellationDeadlineInput,
+    applicationDeadlineInput,
+    setApplicationDeadlineInput,
     eventImageFile,
     setEventImageFile,
     eventImagePreview,

@@ -87,7 +87,10 @@ export type AizuEvent = {
   accessInfo?: string;
   bringItems?: string;
   cancellationPolicy?: string;
-  cancellationDeadline?: Timestamp;
+  cancellationDeadline?: Timestamp | null;
+  applicationDeadline?: Timestamp | null;
+  seriesId?: string;
+  revision?: number;
   weatherPolicy?: string;
   accessibility?: string;
   contactMethod?: string;
@@ -138,6 +141,7 @@ export type ApplicationQuestion = {
 
 export type ApplicationAnswer = {
   questionId: string;
+  containsSensitiveInfo?: boolean;
   label: string;
   value: string | boolean;
 };
@@ -169,6 +173,13 @@ export type EventApplication = {
   waitlistPosition?: number;
   waitlistSequence?: number;
   answers?: ApplicationAnswer[];
+  answerVersion?: number;
+  eventRevision?: number;
+  latestChangeRevision?: number;
+  latestChangeSummary?: string[];
+  latestChangeImportant?: boolean;
+  changeResponse?: "continue" | "decline";
+  lastAnswerRequest?: string;
   cancellationReason?: string;
   cancelledAt?: Timestamp;
   eventStartAt?: Timestamp;
@@ -241,6 +252,7 @@ export type NotificationItem = {
   isRead: boolean;
   targetType?: string;
   targetId?: string;
+  noticeId?: string;
   createdAt?: Timestamp;
 };
 

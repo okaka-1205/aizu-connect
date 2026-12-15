@@ -1,3 +1,6 @@
+import {applicationClosed,applicationDeadlineLabel} from "../../lib/applicationForms";
+import { EventContactButton } from "./EventContacts";
+import { EventQuestionnaires } from "./EventQuestionnaires";
 import {
   collection,
   deleteDoc,
@@ -62,7 +65,7 @@ export function EventDrawer({
   onClose: () => void;
 }) {
   const hasCommerceDisclosure = hasRequiredCommerceDisclosure(event);
-  const canApply = Boolean(event.createdBy) && hasCommerceDisclosure;
+  const canApply = Boolean(event.createdBy) && hasCommerceDisclosure && !applicationClosed(event);
   const capacity = Number(event.capacity ?? 0);
   const applicantCount = Number(event.applicantCount ?? 0);
   const remainingSlots = Math.max(0, capacity - applicantCount);
@@ -197,7 +200,7 @@ export function EventDrawer({
               ? remainingSlots > 0
                 ? "このイベントに参加する"
                 : "キャンセル待ちに登録する"
-              : "現在申請できません"}
+              : applicationClosed(event) ? "受付終了" : "現在申請できません"}
         </button>
       )}
     </div>
@@ -246,6 +249,7 @@ export function EventDrawer({
             <p className="eyebrow">{event.category}</p>
             <h2 id="event-detail-title">{event.title}</h2>
             <p className="detail-summary">{event.summary}</p>
+            <p className="detail-deadline">申込・訂正締切　{applicationDeadlineLabel(event)}</p>
             {Boolean(event.takeaways?.length) && (
               <section className="detail-section detail-value-section">
                 <h3>このイベントでできること</h3>
@@ -326,8 +330,10 @@ export function EventDrawer({
                     {event.contactMethod ||
                       "申請後の全体チャットで主催者へ連絡できます"}
                   </dd>
+                  {event.status==="published"&&!previewMode&&<dd><EventContactButton eventId={event.id} start="inquiries" label="主催者だけに問い合わせる"/></dd>}
                 </div>
               </dl>
+              {event.status==="published"&&!previewMode&&<EventQuestionnaires key={event.id} eventId={event.id}/>}
               <div className="detail-secondary-actions">
                 {event.startAt ? (
                   <a

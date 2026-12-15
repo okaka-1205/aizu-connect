@@ -9,7 +9,6 @@ import {
 
 export function OrganizationNavigation({
   eventCount,
-  hasSelectedEvent,
   pendingApplicantCount,
   unreadChatTotal,
   onCreate,
@@ -19,8 +18,7 @@ export function OrganizationNavigation({
   onSettings,
 }: {
   eventCount: number;
-  hasSelectedEvent: boolean;
-  pendingApplicantCount: number;
+  pendingApplicantCount: number | "error" | undefined;
   unreadChatTotal: number;
   onCreate: () => void;
   onEvents: () => void;
@@ -46,9 +44,9 @@ export function OrganizationNavigation({
         icon={<UsersRound size={18} />}
         title="参加者"
         detail={
-          hasSelectedEvent
-            ? `確認待ち ${pendingApplicantCount}件`
-            : "イベントを選択"
+          typeof pendingApplicantCount === "number"
+            ? `全企画の確認待ち ${pendingApplicantCount}件`
+            : pendingApplicantCount === "error" ? "人数を取得できません" : "人数を確認中…"
         }
         onClick={onApplicants}
       />

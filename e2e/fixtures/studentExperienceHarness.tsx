@@ -149,7 +149,7 @@ export function Harness() {
             }))}
             events={[]}
             userName="学生"
-            setSelectedEventId={() => undefined}
+            onOpenEvent={() => undefined}
             setActiveTab={() => undefined}
             onOpenMessages={() => undefined}
             onCancelApplication={() => undefined}

@@ -119,6 +119,7 @@ export const ConversationList = memo(function ConversationList({
           <button
             className={`conversation-item ${room.id === activeRoomId ? "active" : ""}`}
             key={room.id}
+            data-room-id={room.id}
             type="button"
             aria-pressed={room.id === activeRoomId}
             onClick={() => onSelectRoom(room.id)}

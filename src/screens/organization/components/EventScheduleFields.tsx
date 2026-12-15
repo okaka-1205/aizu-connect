@@ -1,4 +1,5 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { deadlineError, tokyoTime } from "../../../lib/applicationForms";
 import { Field } from "../../../components/Field";
 import { categories, toDateTimeLocalValue } from "../../../lib/appLogic";
 import type { AizuEvent } from "../../../types/domain";
@@ -45,6 +46,8 @@ export function EventScheduleFields({
     setMeetingPoint,
     cancellationDeadlineInput,
     setCancellationDeadlineInput,
+    applicationDeadlineInput,
+    setApplicationDeadlineInput,
     eventFormStep,
     moveToEventFormStep,
   } = editor;
@@ -98,7 +101,7 @@ export function EventScheduleFields({
                 const value = event.target.value;
                 setStartAtInput(value);
                 if (!endAtInput && value) {
-                  const start = new Date(value);
+                  const start = tokyoTime(value);
                   setEndAtInput(
                     toDateTimeLocalValue(
                       new Date(start.getTime() + 2 * 60 * 60 * 1000),
@@ -110,7 +113,7 @@ export function EventScheduleFields({
                 const value = event.currentTarget.value;
                 setStartAtInput(value);
                 if (!endAtInput && value) {
-                  const start = new Date(value);
+                  const start = tokyoTime(value);
                   setEndAtInput(
                     toDateTimeLocalValue(
                       new Date(start.getTime() + 2 * 60 * 60 * 1000),
@@ -130,6 +133,11 @@ export function EventScheduleFields({
               onInput={(event) => setEndAtInput(event.currentTarget.value)}
             />
           </Field>
+          <Field label="申込・回答訂正の締切（日本時間）">
+            <input type="datetime-local" value={applicationDeadlineInput}
+              onChange={(event)=>setApplicationDeadlineInput(event.target.value)}/>
+            <small>{deadlineError(applicationDeadlineInput,startAtInput) || "未設定の場合は開催開始まで受け付けます。"}</small>
+          </Field>
           <Field label="キャンセル期限">
             <input
               type="datetime-local"
@@ -139,6 +147,7 @@ export function EventScheduleFields({
                 setCancellationDeadlineInput(event.target.value)
               }
             />
+            <small>{deadlineError(cancellationDeadlineInput,startAtInput)}</small>
           </Field>
         </div>
         <div className="form-grid">

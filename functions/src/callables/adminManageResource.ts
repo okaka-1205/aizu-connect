@@ -281,6 +281,9 @@ const deleteEventData = async (
       db.recursiveDelete(db.doc(`eventCheckIns/${eventId}`)),
       db.recursiveDelete(db.doc(`eventReports/${eventId}`)),
       db.recursiveDelete(db.doc(`eventSurveys/${eventId}`)),
+      db.recursiveDelete(db.doc(`eventRevisions/${eventId}`)),
+      db.recursiveDelete(db.doc(`eventStaff/${eventId}`)),
+      deleteMatchingDocuments("eventChanges", "eventId", eventId),
     ]);
     await deleteStoragePrefixes(storagePrefixes);
     await db.recursiveDelete(db.doc(`events/${eventId}`));
@@ -413,6 +416,8 @@ const deleteUserData = async (
     await anonymizeReportsByReporter(userId);
     await Promise.all([
       deleteMatchingDocuments("activities", "userId", userId),
+      deleteMatchingDocuments("pushDevices", "uid", userId),
+      deleteMatchingDocuments("pushReceipts", "uid", userId),
       deleteMatchingDocuments("notifications", "recipientId", userId),
       deleteMatchingDocuments("savedEvents", "userId", userId),
       deleteMatchingDocuments("savedSearches", "userId", userId),
@@ -424,6 +429,10 @@ const deleteUserData = async (
       deleteMatchingDocuments("checkInAttempts", "userId", userId),
       deleteMatchingDocuments("adminAssignments", "assigneeId", userId),
       deleteCollectionGroupDocuments("responses", "userId", userId),
+      deleteCollectionGroupDocuments("pollResponses", "userId", userId),
+      deleteCollectionGroupDocuments("contactInquiries", "studentId", userId),
+      deleteCollectionGroupDocuments("noticeConfirmations", "userId", userId),
+      deleteCollectionGroupDocuments("operators", "uid", userId),
       db.recursiveDelete(db.doc(`notificationPreferences/${userId}`)),
       db.recursiveDelete(db.doc(`studentProfiles/${userId}`)),
       db.recursiveDelete(db.doc(`organizations/${userId}`)),

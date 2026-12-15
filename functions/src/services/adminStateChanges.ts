@@ -3,6 +3,11 @@ import {HttpsError} from "firebase-functions/v2/https";
 import {db} from "../lib/firebaseAdmin";
 import {hasRequiredCommerceDisclosure} from "../lib/eventValidation";
 import {type AdminActor} from "../lib/adminAuthorization";
+import {
+  promoteWaitingApplication,
+  readWaitingApplications,
+  waitlistBatchSize,
+} from "./applicationCapacity";
 
 export const adminAuditData = (
   actor: AdminActor,
@@ -42,20 +47,27 @@ export const finishAdminOperation = (
   );
 };
 
-const assertReviewedVersion = (expected: unknown, actual: unknown) => {
+const assertReviewedVersion = (
+  expected: unknown,
+  actual: unknown,
+) => {
   if (expected === null && !(actual instanceof Timestamp)) return;
   if (
     !expected ||
     typeof expected !== "object" ||
-    !Number.isInteger((expected as Record<string, unknown>).seconds) ||
-    !Number.isInteger((expected as Record<string, unknown>).nanoseconds)
+    !Number.isInteger(
+      (expected as Record<string, unknown>).seconds,
+    ) ||
+    !Number.isInteger(
+      (expected as Record<string, unknown>).nanoseconds,
+    )
   ) {
     throw new HttpsError(
       "invalid-argument",
       "確認したイベントの版が必要です。画面を更新してください。",
     );
   }
-  const version = expected as { seconds: number; nanoseconds: number };
+  const version = expected as {seconds: number; nanoseconds: number};
   if (
     !(actual instanceof Timestamp) ||
     actual.seconds !== version.seconds ||
@@ -89,13 +101,18 @@ export const applyAdminStateChange = async ({
       action.endsWith("_user") ?
         "user" :
         "event";
-    const collection = {report: "reports", user: "users", event: "events"}[
-      targetType
-    ];
+    const collection = {
+      report: "reports",
+      user: "users",
+      event: "events",
+    }[targetType];
     const targetRef = db.doc(`${collection}/${targetId}`);
     const snapshot = await transaction.get(targetRef);
     if (!snapshot.exists) {
-      throw new HttpsError("not-found", "対象データが見つかりません。");
+      throw new HttpsError(
+        "not-found",
+        "対象データが見つかりません。",
+      );
     }
     const data = snapshot.data() ?? {};
     if (data.status === "deleting") {
@@ -105,7 +122,10 @@ export const applyAdminStateChange = async ({
       );
     }
     const title = String(
-      data.title || data.targetTitle || data.displayName || "対象データ",
+      data.title ||
+        data.targetTitle ||
+        data.displayName ||
+        "対象データ",
     );
     let status: string;
     let auditAction: string;
@@ -113,7 +133,9 @@ export const applyAdminStateChange = async ({
     if (targetType === "report") {
       status = action === "resolve_report" ? "resolved" : "dismissed";
       auditAction =
-        action === "resolve_report" ? "report_resolved" : "report_dismissed";
+        action === "resolve_report" ?
+          "report_resolved" :
+          "report_dismissed";
       transaction.update(targetRef, {
         status,
         resolution: reason,
@@ -132,7 +154,9 @@ export const applyAdminStateChange = async ({
           data.role === "organization" ?
             db.doc(`organizations/${targetId}`) :
             null;
-      const related = relatedRef ? await transaction.get(relatedRef) : null;
+      const related = relatedRef ?
+        await transaction.get(relatedRef) :
+        null;
       const review = ["approve_user", "reject_user"].includes(action);
       status = ["approve_user", "restore_user"].includes(action) ?
         "active" :
@@ -157,7 +181,9 @@ export const applyAdminStateChange = async ({
           }),
       };
       transaction.update(targetRef, update);
-      if (relatedRef && related?.exists) transaction.update(relatedRef, update);
+      if (relatedRef && related?.exists) {
+        transaction.update(relatedRef, update);
+      }
       auditAction =
         {
           approve_user: "user_approve",
@@ -187,10 +213,155 @@ export const applyAdminStateChange = async ({
         };
       }
     } else {
-      assertReviewedVersion(expectedUpdatedAt, data.updatedAt);
-      const review = ["approve_event", "request_event_revision"].includes(
-        action,
+      const review = [
+        "approve_event",
+        "request_event_revision",
+      ].includes(action);
+      const proposalRef = db.doc(`eventRevisions/${targetId}`);
+      const proposal = (await transaction.get(proposalRef)).data();
+      const reviewingProposal =
+        review &&
+        proposal?.status === "pending_review" &&
+        data.status === "published";
+      assertReviewedVersion(
+        expectedUpdatedAt,
+        reviewingProposal ? proposal.updatedAt : data.updatedAt,
       );
+      if (reviewingProposal) {
+        if (proposal.baseRevision !== (data.revision ?? 0)) {
+          throw new HttpsError(
+            "failed-precondition",
+            "公開中の内容が更新されました。",
+          );
+        }
+        const approved = action === "approve_event";
+        if (approved) {
+          if (
+            !hasRequiredCommerceDisclosure(proposal) ||
+            proposal.startAt.toMillis() <= Date.now() ||
+            proposal.capacity < data.applicantCount
+          ) {
+            throw new HttpsError(
+              "failed-precondition",
+              "日時・定員・有料表示を確認してください。",
+            );
+          }
+          const revision = (data.revision ?? 0) + 1;
+          const changes = [
+            "title",
+            "startAtLabel",
+            "endAtLabel",
+            "location",
+            "meetingPoint",
+          ]
+            .filter((key) => data[key] !== proposal[key])
+            .map((key) => {
+              const label = {
+                title: "名称",
+                startAtLabel: "開始日時",
+                endAtLabel: "終了時刻",
+                location: "会場",
+                meetingPoint: "集合場所",
+              }[key];
+              return (
+                `${label} ${data[key] || "未設定"} → ` +
+                (proposal[key] || "未設定")
+              );
+            });
+          const scheduleChanged =
+            !data.startAt?.isEqual(proposal.startAt) ||
+            !data.endAt?.isEqual(proposal.endAt);
+          const important = scheduleChanged ||
+            data.location !== proposal.location ||
+            data.meetingPoint !== proposal.meetingPoint;
+          const occupied = Number(data.applicantCount ?? 0);
+          const addedCapacity = proposal.capacity > Number(data.capacity ?? 0);
+          const waiting = addedCapacity ? await readWaitingApplications(
+            transaction, targetId,
+            Math.min(waitlistBatchSize, proposal.capacity - occupied),
+          ) : [];
+          for (const application of waiting) {
+            promoteWaitingApplication(transaction, application);
+          }
+          const applied = {...proposal};
+          for (const key of [
+            "baseRevision", "createdAt", "createdBy", "organizationId",
+            "applicantCount", "popularityScore", "waitlistNextSequence",
+            "seriesId", "seriesNumber", "status",
+          ]) delete applied[key];
+          transaction.update(targetRef, {
+            ...applied,
+            status: "published",
+            revision,
+            applicantCount: occupied + waiting.length,
+            ...(important ? {latestImportantChangeRevision: revision} : {}),
+            scheduleRevision:
+              (data.scheduleRevision ?? 0) +
+              (scheduleChanged ? 1 : 0),
+            reviewedAt: FieldValue.serverTimestamp(),
+            reviewedBy: actor.uid,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          transaction.create(
+            db.doc(`eventChanges/${operationRef.id}`),
+            {
+              eventId: targetId,
+              revision,
+              changes: changes.length ?
+                changes :
+                ["募集内容が更新されました。"],
+              important,
+              fillWaitlist: addedCapacity &&
+                waiting.length === waitlistBatchSize,
+              startAt: proposal.startAt,
+              endAt: proposal.endAt,
+              title: proposal.title,
+              createdAt: FieldValue.serverTimestamp(),
+            },
+          );
+          transaction.delete(proposalRef);
+        } else {
+          transaction.update(proposalRef, {
+            status: "revision_required",
+            revisionReason: reason,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        transaction.create(
+          db.doc(`notifications/event_revision_${operationRef.id}`),
+          {
+            recipientId: data.createdBy,
+            targetType: "event",
+            targetId,
+            type: approved ?
+              "event_revision_approved" :
+              "event_revision_required",
+            title: approved ?
+              "変更内容が公開されました" :
+              "変更案の修正をお願いします",
+            body: approved ?
+              "承認済みの変更を反映しました。" :
+              reason,
+            isRead: false,
+            createdAt: FieldValue.serverTimestamp(),
+          },
+        );
+        status = approved ? "published" : "revision_required";
+        finishAdminOperation(
+          transaction,
+          operationRef,
+          adminAuditData(
+            actor,
+            action,
+            targetType,
+            targetId,
+            title,
+            reason,
+          ),
+          status,
+        );
+        return {status, operationId: operationRef.id};
+      }
       if (review && data.status !== "pending_review") {
         throw new HttpsError(
           "failed-precondition",
@@ -200,8 +371,10 @@ export const applyAdminStateChange = async ({
       if (
         !review &&
         !(
-          (action === "unpublish_event" && data.status === "published") ||
-          (action === "restore_event" && data.status === "unpublished")
+          (action === "unpublish_event" &&
+            data.status === "published") ||
+          (action === "restore_event" &&
+            data.status === "unpublished")
         )
       ) {
         throw new HttpsError(
@@ -215,7 +388,10 @@ export const applyAdminStateChange = async ({
           action === "unpublish_event" ?
             "unpublished" :
             "published";
-      if (status === "published" && !hasRequiredCommerceDisclosure(data)) {
+      if (
+        status === "published" &&
+        !hasRequiredCommerceDisclosure(data)
+      ) {
         throw new HttpsError(
           "failed-precondition",
           "有料イベントの特定商取引法に基づく表示が不足しています。",
@@ -233,11 +409,15 @@ export const applyAdminStateChange = async ({
                   "公開基準を満たしていることを確認しました。" :
                   FieldValue.delete(),
             revisionReason:
-                status === "revision_required" ? reason : FieldValue.delete(),
+                status === "revision_required" ?
+                  reason :
+                  FieldValue.delete(),
           } :
           {
             moderationReason:
-                status === "unpublished" ? reason : FieldValue.delete(),
+                status === "unpublished" ?
+                  reason :
+                  FieldValue.delete(),
           }),
       });
       auditAction =
@@ -277,16 +457,26 @@ export const applyAdminStateChange = async ({
         action === "request_event_revision" ?
           "event_review" :
           "admin";
-      transaction.set(db.doc(`notifications/${prefix}_${operationRef.id}`), {
-        ...notification,
-        isRead: false,
-        createdAt: FieldValue.serverTimestamp(),
-      });
+      transaction.set(
+        db.doc(`notifications/${prefix}_${operationRef.id}`),
+        {
+          ...notification,
+          isRead: false,
+          createdAt: FieldValue.serverTimestamp(),
+        },
+      );
     }
     finishAdminOperation(
       transaction,
       operationRef,
-      adminAuditData(actor, auditAction, targetType, targetId, title, reason),
+      adminAuditData(
+        actor,
+        auditAction,
+        targetType,
+        targetId,
+        title,
+        reason,
+      ),
       status,
     );
     return {status, operationId: operationRef.id};

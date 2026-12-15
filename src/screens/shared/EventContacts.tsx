@@ -1,0 +1,572 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { httpsCallable } from "firebase/functions";
+import { createPortal } from "react-dom";
+import { functions } from "../../lib/firebase";
+import { getFirebaseErrorMessage } from "../../lib/appLogic";
+import { useDialogAccessibility } from "../../hooks/useDialogAccessibility";
+import "../../styles/event-tools.css";
+
+type ContactRequest = Record<string, unknown>;
+const call = <T,>(request: ContactRequest) =>
+  httpsCallable<ContactRequest, T>(
+    functions,
+    "eventContact",
+  )(request).then((r) => r.data);
+type Note = {
+  id: string;
+  text: string;
+  audience: "applicants" | "confirmed";
+  important: boolean;
+  requiresAck: boolean;
+  confirmed?: boolean;
+  count?: number;
+  pending?: string[];
+  remindedToday?: boolean;
+  attachment?: { name: string; type: string };
+};
+type Notices = {
+  title: string;
+  manager: boolean;
+  history: Note[];
+  audiences?: {
+    confirmed: { count: number; token: string };
+    applicants: { count: number; token: string };
+  };
+};
+type Thread = { id: string; name: string; resolved: boolean };
+type InquiryCursor = { seconds: number; nanoseconds: number; id: string };
+type InquiryPage = { threads: Thread[]; next: InquiryCursor | null };
+type Reply = { id: string; text: string; fromOrganizer: boolean };
+
+export function EventContacts({
+  eventId,
+  noticeId,
+  start = "notices",
+  manager = false,
+  onClose,
+}: {
+  eventId: string;
+  noticeId?: string;
+  start?: "notices" | "inquiries";
+  manager?: boolean;
+  onClose: () => void;
+}) {
+  const ref = useDialogAccessibility<HTMLDivElement>(onClose);
+  const [view, setView] = useState(start);
+  const [result, setResult] = useState<Notices>();
+  const [thread, setThread] = useState("");
+  const [selectedThread, setSelectedThread] = useState<Thread>();
+  const [threads, setThreads] = useState<Thread[]>([]);
+  const [inquirySearch, setInquirySearch] = useState("");
+  const [unresolved, setUnresolved] = useState(false);
+  const [cursor, setCursor] = useState<InquiryCursor | null>(null);
+  const [nextInquiry, setNextInquiry] = useState<InquiryCursor | null>(null);
+  const [loadingThreads, setLoadingThreads] = useState(false);
+  const [replies, setReplies] = useState<Reply[]>([]);
+  const [body, setBody] = useState("");
+  const [important, setImportant] = useState(false);
+  const [requiresAck, setRequiresAck] = useState(false);
+  const [audience, setAudience] = useState<"applicants" | "confirmed">(
+    "confirmed",
+  );
+  const [file, setFile] = useState<File | null>(null);
+  const [error, setError] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [pending, setPending] = useState(false);
+  const [version, refresh] = useState(0);
+  const [requestId, newRequest] = useState(() => crypto.randomUUID());
+  const inquiryAttempt = useRef<{ target: string; text: string; id: string } | undefined>(undefined);
+  const action = <T,>(name: string, input: ContactRequest = {}) =>
+    call<T>({ eventId, action: name, ...input });
+  useEffect(() => {
+    let current = true;
+    setError("");
+    if (view === "notices") {
+      void call<Notices>({ eventId, action: "list", noticeId })
+        .then((value) => {
+          if (current) setResult(value);
+        })
+        .catch((e) => {
+          if (current) setError(getFirebaseErrorMessage(e));
+        });
+    } else {
+      if (!manager || thread) {
+        void call<Reply[]>({
+          eventId,
+          action: "inquiryHistory",
+          targetId: thread,
+        })
+          .then((value) => {
+            if (current) setReplies(value);
+          })
+          .catch((e) => {
+            if (current) setError(getFirebaseErrorMessage(e));
+          });
+      }
+    }
+    return () => {
+      current = false;
+    };
+  }, [eventId, manager, noticeId, thread, version, view]);
+  useEffect(() => {
+    if (view !== "inquiries" || !manager) return;
+    let active = true;
+    setLoadingThreads(true);
+    setNextInquiry(null);
+    if (!cursor) setThreads([]);
+    void call<InquiryPage>({
+      action: "inquiries", eventId, search: inquirySearch, unresolved, after: cursor,
+    }).then((page) => {
+      if (!active) return;
+      setThreads((previous) => cursor ?
+        [...new Map([...previous, ...page.threads].map((row) => [row.id, row])).values()] :
+        page.threads,
+      );
+      setSelectedThread((previous) =>
+        page.threads.find((row) => row.id === previous?.id) ?? previous,
+      );
+      setNextInquiry(page.next);
+    }).catch((error) => {
+      if (active) {
+        setError(getFirebaseErrorMessage(error));
+        setNextInquiry(cursor);
+      }
+    }).finally(() => {
+      if (active) setLoadingThreads(false);
+    });
+    return () => { active = false; };
+  }, [cursor, eventId, inquirySearch, manager, unresolved, version, view]);
+  const run = async (fn: () => Promise<void>, update = true) => {
+    setPending(true);
+    setError("");
+    setFeedback("");
+    try {
+      await fn();
+      if (update) {
+        setCursor(null);
+        refresh((n) => n + 1);
+      }
+    } catch (e) {
+      setError(getFirebaseErrorMessage(e));
+    } finally {
+      setPending(false);
+    }
+  };
+  const send = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      const selected = result?.audiences?.[audience];
+      if (view === "notices") {
+        const payload = file
+          ? {
+              name: file.name,
+              contentType: file.type,
+              size: file.size,
+              contentBase64: btoa(
+                Array.from(new Uint8Array(await file.arrayBuffer()), (byte) =>
+                  String.fromCharCode(byte),
+                ).join(""),
+              ),
+            }
+          : null;
+        await action("publish", {
+          text: body,
+          important,
+          requiresAck,
+          audience,
+          token: selected?.token,
+          requestId,
+          file: payload,
+        });
+      } else {
+        const text = body.trim();
+        if (inquiryAttempt.current?.target !== thread ||
+          inquiryAttempt.current?.text !== text) {
+          inquiryAttempt.current = { target: thread, text, id: crypto.randomUUID() };
+        }
+        await action("inquirySend", {
+          text, targetId: thread, requestId: inquiryAttempt.current.id,
+        });
+        inquiryAttempt.current = undefined;
+      }
+      setBody("");
+      setFile(null);
+      newRequest(crypto.randomUUID());
+      setFeedback("送信しました。");
+    });
+  };
+  return createPortal(
+    <div className="report-backdrop" onClick={onClose}>
+      <div
+        className="report-dialog event-tool"
+        ref={ref}
+        role="dialog"
+        aria-label="イベントの連絡"
+        aria-modal="true"
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="event-tool-row">
+          <h2>{result?.title ?? "イベントの連絡"}</h2>
+          <button type="button" onClick={onClose}>
+            閉じる
+          </button>
+        </div>
+        <div className="event-tool-row">
+          <button
+            type="button"
+            disabled={pending}
+            aria-pressed={view === "notices"}
+            onClick={() => {
+              setBody("");
+              setView("notices");
+            }}
+          >
+            対象別のお知らせ
+          </button>
+          <button
+            type="button"
+            disabled={pending}
+            aria-pressed={view === "inquiries"}
+            onClick={() => {
+              setBody("");
+              setView("inquiries");
+            }}
+          >
+            個別の問い合わせ
+          </button>
+          <button type="button" onClick={() => {
+            setCursor(null);
+            refresh((n) => n + 1);
+          }}>
+            再読み込み
+          </button>
+        </div>
+        {error && <p role="alert">{error}</p>}
+        {feedback && <p role="status">{feedback}</p>}
+        {view === "notices" && (
+          <>
+            {result?.manager && (
+              <form onSubmit={send}>
+                <label>
+                  送信先
+                  <select
+                    value={audience}
+                    onChange={(e) =>
+                      setAudience(e.target.value as typeof audience)
+                    }
+                  >
+                    <option value="confirmed">参加確定・出席済み</option>
+                    <option value="applicants">有効な申込者全員</option>
+                  </select>
+                </label>
+                <p>対象 {result.audiences?.[audience].count ?? 0} 人</p>
+                <label>
+                  案内
+                  <textarea
+                    value={body}
+                    onChange={(e) => setBody(e.target.value)}
+                    maxLength={2000}
+                    required
+                  />
+                </label>
+                <label>
+                  添付（900KB以内）
+                  <input
+                    type="file"
+                    key={requestId}
+                    accept=".jpg,.jpeg,.png,.webp,.pdf,.txt,.csv"
+                    onChange={(e) => {
+                      const next = e.target.files?.[0];
+                      if (next && next.size > 900 * 1024) {
+                        setError("添付は900KB以内です。");
+                        e.target.value = "";
+                        setFile(null);
+                      } else setFile(next ?? null);
+                    }}
+                  />
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={important}
+                    onChange={(e) => {
+                      setImportant(e.target.checked);
+                      if (!e.target.checked) setRequiresAck(false);
+                    }}
+                  />
+                  重要連絡
+                </label>
+                {important && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={requiresAck}
+                      onChange={(e) => setRequiresAck(e.target.checked)}
+                    />
+                    確認を求める
+                  </label>
+                )}
+                <button
+                  type="submit"
+                  disabled={pending || !result.audiences?.[audience].count}
+                >
+                  この対象に送信
+                </button>
+              </form>
+            )}
+            {result?.history.length === 0 && <p>お知らせはありません。</p>}
+            {result?.history.map((note) => (
+              <article className="event-tool-stack" key={note.id}>
+                <strong>
+                  {note.important ? "重要連絡" : "お知らせ"}
+                  {note.id === noticeId ? "（通知から表示）" : ""}
+                </strong>
+                <small>
+                  {note.audience === "confirmed"
+                    ? "参加確定・出席済み向け"
+                    : "申込者向け"}
+                </small>
+                <p className="event-multiline">{note.text}</p>
+                {note.attachment && (
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() =>
+                      void run(async () => {
+                        const response = await action<{ content: string }>(
+                          "attachment",
+                          { noticeId: note.id },
+                        );
+                        const url = URL.createObjectURL(
+                          new Blob(
+                            [
+                              Uint8Array.from(atob(response.content), (c) =>
+                                c.charCodeAt(0),
+                              ),
+                            ],
+                            { type: "application/octet-stream" },
+                          ),
+                        );
+                        const link = document.createElement("a");
+                        link.href = url;
+                        link.download = note.attachment!.name;
+                        link.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 1000);
+                      }, false)
+                    }
+                  >
+                    {note.attachment.name}を保存
+                  </button>
+                )}
+                {note.requiresAck &&
+                  (result.manager ? (
+                    <>
+                      <p>
+                        確認済み{" "}
+                        {(note.count ?? 0) - (note.pending?.length ?? 0)} /{" "}
+                        {note.count ?? 0} 人
+                      </p>
+                      {!!note.pending?.length && (
+                        <details>
+                          <summary>未確認の参加者</summary>
+                          <p>{note.pending.join("、")}</p>
+                        </details>
+                      )}
+                      <button
+                        type="button"
+                        disabled={
+                          pending || note.remindedToday || !note.pending?.length
+                        }
+                        onClick={() =>
+                          void run(async () => {
+                            const data = await action<{ count: number }>(
+                              "remind",
+                              { noticeId: note.id },
+                            );
+                            setFeedback(
+                              data.count + "人への再通知を受け付けました。",
+                            );
+                          })
+                        }
+                      >
+                        未確認者に再通知
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={pending || note.confirmed}
+                      onClick={() =>
+                        void run(async () => {
+                          await action("confirm", { noticeId: note.id });
+                        })
+                      }
+                    >
+                      {note.confirmed ? "確認済み" : "確認しました"}
+                    </button>
+                  ))}
+              </article>
+            ))}
+          </>
+        )}
+        {view === "inquiries" && (
+          <>
+            {manager && (
+              <>
+                <label>
+                  相談者名で検索
+                  <input type="search" maxLength={120} value={inquirySearch}
+                    onChange={(e) => {
+                      setInquirySearch(e.target.value);
+                      setCursor(null);
+                    }} />
+                </label>
+                <label>
+                  <input type="checkbox" checked={unresolved}
+                    onChange={(e) => {
+                      setUnresolved(e.target.checked);
+                      setCursor(null);
+                    }} />
+                  未対応のみ
+                </label>
+                <label>
+                  問い合わせ
+                  <select
+                    value={thread}
+                    disabled={pending}
+                    onChange={(e) => {
+                      setReplies([]);
+                      setBody("");
+                      setThread(e.target.value);
+                      setSelectedThread(threads.find((row) => row.id === e.target.value));
+                    }}
+                  >
+                    <option value="">問い合わせを選ぶ</option>
+                    {selectedThread && !threads.some((row) => row.id === thread) && (
+                      <option value={thread}>{selectedThread.name}（表示中）</option>
+                    )}
+                    {threads.map((row) => (
+                      <option value={row.id} key={row.id}>
+                        {row.name}
+                        {row.resolved ? "（対応済み）" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {loadingThreads && <small role="status">問い合わせを読み込み中です。</small>}
+                {!loadingThreads && !threads.length && !error && (
+                  <small>{nextInquiry ? "表示済みの範囲に該当する問い合わせはありません。" :
+                    "該当する問い合わせはありません。"}</small>
+                )}
+                {nextInquiry && (
+                  <button type="button" disabled={pending || loadingThreads}
+                    onClick={() => {
+                      setError("");
+                      if (cursor === nextInquiry) refresh((n) => n + 1);
+                      else setCursor(nextInquiry);
+                    }}>
+                    古い問い合わせをさらに読み込む
+                  </button>
+                )}
+              </>
+            )}
+            {(!manager || thread) && (
+              <>
+                <p>
+                  {manager
+                    ? "相談者と対応担当者だけが閲覧できます。"
+                    : "主催者だけに届きます。送信しても参加申請は行われません。"}
+                </p>
+                {replies.map((reply) => (
+                  <article key={reply.id}>
+                    <strong>{reply.fromOrganizer ? "主催者" : "相談者"}</strong>
+                    <p className="event-multiline">{reply.text}</p>
+                    {reply.fromOrganizer!==manager&&<button type="button" disabled={pending} onClick={()=>{
+                      const reason=window.prompt("通報する理由を入力してください。");
+                      if(reason?.trim())void run(async()=>{
+                        await action("reportInquiry",{targetId:thread,messageId:reply.id,reason});
+                        setFeedback("通報を受け付けました。");
+                      },false);
+                    }}>この連絡を通報</button>}
+                  </article>
+                ))}
+                {!!replies.length&&<button type="button" disabled={pending} onClick={()=>{
+                  if(window.confirm("相手からの個別連絡をブロックしますか？"))void run(async()=>{
+                    await action("blockInquiry",{targetId:thread});
+                    setFeedback("個別連絡をブロックしました。");
+                  },false);
+                }}>個別連絡をブロック</button>}
+                <form onSubmit={send}>
+                  <label>
+                    問い合わせ内容
+                    <textarea
+                      required
+                      disabled={pending}
+                      maxLength={2000}
+                      value={body}
+                      onChange={(e) => setBody(e.target.value)}
+                    />
+                  </label>
+                  <button type="submit" disabled={pending}>
+                    送信
+                  </button>
+                </form>
+                {manager && (
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() =>
+                      void run(async () => {
+                        const resolved = !selectedThread?.resolved;
+                        await action("resolve", {
+                          targetId: thread,
+                          resolved,
+                        });
+                        setSelectedThread((row) => row ? { ...row, resolved } : row);
+                      })
+                    }
+                  >
+                    {selectedThread?.resolved
+                      ? "未対応に戻す"
+                      : "対応済みにする"}
+                  </button>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export function EventContactButton({
+  eventId,
+  manager,
+  start,
+  label,
+}: {
+  eventId: string;
+  manager?: boolean;
+  start?: "notices" | "inquiries";
+  label: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        {label}
+      </button>
+      {open && (
+        <EventContacts
+          eventId={eventId}
+          manager={manager}
+          start={start}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
