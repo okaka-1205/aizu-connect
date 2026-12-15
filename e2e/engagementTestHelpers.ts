@@ -14,7 +14,10 @@ declare global {
   }
 }
 
-export async function installEngagementFailures(page: Page) {
+export async function installEngagementFailures(
+  page: Page,
+  { mockOwnSurveyRead = false } = {},
+) {
   await page.route(
     /\/src\/repositories\/engagementRepository\.ts(?:\?.*)?$/,
     async (route) => {
@@ -28,6 +31,7 @@ export async function installEngagementFailures(page: Page) {
         ts.ScriptKind.JS,
       );
       const operations = new Set([
+        "loadOwnSurvey",
         "saveEventSurvey",
         "saveAdminAssignment",
         "loadAdminAssignment",
@@ -56,6 +60,9 @@ export async function installEngagementFailures(page: Page) {
             const error = new Error("検証用の" + operation + "失敗");
             if (failure.mode === "deferred") return new Promise((_, reject) => document.addEventListener("aizu-e2e:engagement-error", () => reject(error), { once: true }));
             return Promise.reject(error);
+          }
+          if (${mockOwnSurveyRead} && operation === "loadOwnSurvey") {
+            return Promise.resolve(null);
           }
           return (${node.initializer.getText(ast)})(...args);
         }`,

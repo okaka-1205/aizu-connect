@@ -223,8 +223,22 @@ try {
         db.runTransaction = originalTransaction;
       }
       const after = (await db.doc("events/concurrent-review").get()).data();
-      assert.equal(after.title, "Concurrent new content");
-      assert.equal(after.status, "pending_review");
+      assert.equal(after.title, "concurrent-review");
+      assert.equal(after.status, "published");
+      const revision = (await db.doc("eventRevisions/concurrent-review").get()).data();
+      assert.equal(revision.title, "Concurrent new content");
+      assert.equal(revision.status, "pending_review");
+      await assert.rejects(
+        adminManageResource.run(
+          request(
+            "approve_event",
+            "concurrent-review",
+            "concurrent_stale_01",
+            version(after.updatedAt),
+          ),
+        ),
+        (error) => error.code === "failed-precondition",
+      );
     },
   );
 
