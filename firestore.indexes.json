@@ -194,6 +194,20 @@
   ],
   "fieldOverrides": [
     {
+      "collectionGroup": "recruitment",
+      "fieldPath": "targets",
+      "indexes": [
+        { "arrayConfig": "CONTAINS", "queryScope": "COLLECTION_GROUP" }
+      ]
+    },
+    {
+      "collectionGroup": "declined",
+      "fieldPath": "studentId",
+      "indexes": [
+        { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+      ]
+    },
+    {
       "collectionGroup": "contactInquiries",
       "fieldPath": "studentId",
       "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }]

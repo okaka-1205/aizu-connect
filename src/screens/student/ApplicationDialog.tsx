@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
-import { answerLabel, applicationClosed, applicationDeadlineLabel, isSimpleApplication } from "../../lib/applicationForms";
+import { answerLabel, answerMatchesQuestion, applicationClosed, applicationDeadlineLabel, isSimpleApplication } from "../../lib/applicationForms";
 import "../../styles/application-forms.css";
 import { createPortal } from "react-dom";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -46,21 +46,37 @@ export function ApplicationDialog({
   const [sensitiveInfoConsent, setSensitiveInfoConsent] = useState(false);
   const [customAnswers, setCustomAnswers] = useState<
     Record<string, string | boolean>
-  >(()=>Object.fromEntries((editing?.answers ?? []).map(answer=>[answer.questionId,answer.value])));
-  const [reviewedRevision,setReviewedRevision] = useState(event.revision ?? 0);
+  >(() => Object.fromEntries((editing?.answers ?? [])
+    .filter((answer) => (event.applicationQuestions ?? [])
+      .some((question) => answerMatchesQuestion(answer, question)))
+    .map((answer) => [answer.questionId, answer.value])));
+  const [reviewedRevision, setReviewedRevision] = useState(event.revision ?? 0);
+  const [reviewedQuestions, setReviewedQuestions] = useState(event.applicationQuestions ?? []);
   const simple = isSimpleApplication(event);
   const closed = applicationClosed(event);
   const changed = reviewedRevision !== (event.revision ?? 0);
-  const reviewChanges = ()=>{
+  const reviewChanges = () => {
     setConsentAccepted(false);
     setSensitiveInfoConsent(false);
     setEmergencyContactAuthorityConfirmed(false);
-    setCustomAnswers(answers=>Object.fromEntries((event.applicationQuestions ?? []).map(q=>{
-      const value=answers[q.id];
-      const valid = q.type === "select" ? q.options?.includes(String(value)) :
-        q.type === "checkbox" ? typeof value === "boolean" : typeof value === "string";
-      return [q.id,valid ? value ?? "" : ""];
-    })));
+    setCustomAnswers((answers) => {
+      const next: Record<string, string | boolean> = {};
+      for (const oldQuestion of reviewedQuestions) {
+        const value = answers[oldQuestion.id];
+        const question = (event.applicationQuestions ?? []).find((item) => item.id === oldQuestion.id);
+        if (question && value !== undefined && answerMatchesQuestion({
+          questionId: oldQuestion.id,
+          label: oldQuestion.label,
+          questionType: oldQuestion.type,
+          questionOptions: oldQuestion.options,
+          value,
+        }, question)) {
+          next[question.id] = value;
+        }
+      }
+      return next;
+    });
+    setReviewedQuestions(event.applicationQuestions ?? []);
     setReviewedRevision(event.revision ?? 0);
     setApplicationStep(1);
   };

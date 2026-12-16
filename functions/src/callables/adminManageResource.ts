@@ -84,6 +84,20 @@ const deleteCollectionGroupDocuments = async (
   }
 };
 
+const removeRecruitmentTarget = async (uid: string) => {
+  for (;;) {
+    const page = await db.collectionGroup("recruitment")
+      .where("targets", "array-contains", uid).limit(100).get();
+    if (page.empty) return;
+    const batch = db.batch();
+    for (const setting of page.docs) {
+      batch.update(setting.ref, {targets: FieldValue.arrayRemove(uid)});
+      batch.delete(setting.ref.collection("declined").doc(uid));
+    }
+    await batch.commit();
+  }
+};
+
 const deleteStoragePrefixes = async (prefixes: string[]) => {
   const uniquePrefixes = [...new Set(prefixes.filter(Boolean))];
   if (uniquePrefixes.length === 0) return;
@@ -416,6 +430,8 @@ const deleteUserData = async (
     await anonymizeReportsByReporter(userId);
     await Promise.all([
       deleteMatchingDocuments("activities", "userId", userId),
+      removeRecruitmentTarget(userId),
+      deleteCollectionGroupDocuments("declined", "studentId", userId),
       deleteMatchingDocuments("pushDevices", "uid", userId),
       deleteMatchingDocuments("pushReceipts", "uid", userId),
       deleteMatchingDocuments("notifications", "recipientId", userId),

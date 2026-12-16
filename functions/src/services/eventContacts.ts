@@ -117,7 +117,7 @@ const context = async (
     owner === uid ||
     (await hasStaffRole(tx, eventId, uid, "communication"));
   if (!manager && actor.role !== "student") throw denied();
-  const app = manager ?
+  const app = actor.role !== "student" ?
     null :
     (
       await tx.get(db.doc(`eventApplications/${eventId}_${uid}`))
@@ -290,6 +290,7 @@ const inquiry = async (ctx: Context, action: string) => {
     type: "event_inquiry",
     targetType: "event_inquiry",
     targetId: eventId,
+    ...(!manager ? {inquiryThreadId: target, eventTitle: ctx.title} : {}),
     title: manager ?
       "主催者から返信が届きました" :
       "イベントへの問い合わせ",
@@ -367,6 +368,7 @@ const readNotices = async (ctx: Context) => {
         audience: post.audience,
         important: post.important,
         requiresAck: post.requiresAck,
+        canConfirm: inAudience(post.audience, status),
         attachment: post.attachment ?? null,
         createdAt: post.createdAt.toMillis(),
       };
@@ -387,6 +389,7 @@ const readNotices = async (ctx: Context) => {
       return {
         ...item,
         pending,
+        confirmed: done.has(uid),
         count: targets.length,
         remindedToday: post.remindedDay === dayKey(),
       };
@@ -508,7 +511,7 @@ const updateNotice = async (ctx: Context, action: string) => {
   }
   if (!post.get("requiresAck")) throw denied();
   const receipts = post.ref.collection("noticeConfirmations");
-  if (action === "confirm" && !manager) {
+  if (action === "confirm" && inAudience(post.get("audience"), ctx.status)) {
     const receipt = await tx.get(receipts.doc(uid));
     if (!receipt.exists) {
       tx.create(receipt.ref, {userId: uid, confirmedAt: now()});

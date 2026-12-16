@@ -2,8 +2,6 @@ import { useEffect, useState } from "react";
 import {
   collection,
   collectionGroup,
-  doc,
-  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -15,7 +13,7 @@ import { httpsCallable } from "firebase/functions";
 import { db, functions } from "../../../lib/firebase";
 import { getFirebaseErrorMessage } from "../../../lib/appLogic";
 import { timestampMillis } from "../../../lib/eventUtils";
-import type { AizuEvent, EventApplication } from "../../../types/domain";
+import type { EventApplication } from "../../../types/domain";
 import { applicationStatusLabel } from "../../shared/applicationStatus";
 import { EventContactButton } from "../../shared/EventContacts";
 import "../../../styles/event-tools.css";
@@ -186,7 +184,7 @@ export function StaffAssignments({
   onChat,
 }: {
   uid: string;
-  onEdit: (event: AizuEvent) => void;
+  onEdit: (eventId: string) => void;
   onChat: (eventId: string) => void;
 }) {
   const [members, setMembers] = useState<Member[]>([]);
@@ -222,15 +220,6 @@ export function StaffAssignments({
       setError(getFirebaseErrorMessage(e));
     } finally {
       setBusy(false);
-    }
-  };
-  const edit = async (eventId: string) => {
-    try {
-      const snapshot = await getDocFromServer(doc(db, "events", eventId));
-      if (snapshot.exists())
-        onEdit({ ...snapshot.data(), id: eventId } as AizuEvent);
-    } catch (e) {
-      setError(getFirebaseErrorMessage(e));
     }
   };
   return (
@@ -276,7 +265,7 @@ export function StaffAssignments({
           ) : (
             <div className="event-tool-stack">
               {member.role === "deputy" && (
-                <button type="button" onClick={() => void edit(member.eventId)}>
+                <button type="button" onClick={() => onEdit(member.eventId)}>
                   企画を編集
                 </button>
               )}

@@ -223,6 +223,8 @@ export type EventPlanInput = {
 };
 
 export type ValidatedApplicationAnswer = {
+  questionType: string;
+  questionOptions: string[];
   containsSensitiveInfo?: boolean;
   questionId: string;
   label: string;
@@ -305,6 +307,8 @@ export const normalizeApplicationAnswers = (
     if (missingRequired || invalidSelect) return null;
     normalized.push({
       questionId, label, value,
+      questionType: type,
+      questionOptions: type === "select" ? question.options as string[] : [],
       ...(question.containsSensitiveInfo === true ?
         {containsSensitiveInfo: true} : {}),
     });

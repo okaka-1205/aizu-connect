@@ -87,6 +87,36 @@ describe("organization dashboard logic", () => {
     expect(click).toHaveBeenCalledOnce();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:local-report");
   });
+  it("keeps changed and deleted questions separate in the report and CSV", async () => {
+    const event = {
+      title: "交流会",
+      applicationQuestions: [
+        {id: "choice", label: "送迎希望", type: "select", options: ["あり", "なし"]},
+        {id: "same-label", label: "送迎希望", type: "select", options: ["あり", "なし"]},
+      ],
+    } as AizuEvent;
+    const makeAnswer = (questionId: string, label: string, questionOptions = ["あり", "なし"]) =>
+      ({questionId, label, questionOptions, questionType: "select", value: "あり"} as const);
+    const rows = [
+      {studentName: "A", answers: [makeAnswer("choice", "昼食希望")]},
+      {studentName: "B", answers: [makeAnswer("choice", "送迎希望"), makeAnswer("same-label", "送迎希望")]},
+      {studentName: "C", answers: [makeAnswer("choice", "送迎希望", ["あり", "未定"]), makeAnswer("removed", "削除した質問")]},
+    ] as EventApplication[];
+    const current = participantReport(event, rows);
+    expect(current.summary.map(({counts}) => counts[0]?.[1])).toEqual([1, 1]);
+    const full = participantReport(event, rows, true);
+    expect(full.summary.map(({counts}) => counts[0]?.[1])).toEqual([1, 1, 1, 1, 1]);
+    expect(new Set(full.headers).size).toBe(full.headers.length);
+    let exported: Blob | undefined;
+    vi.stubGlobal("document", { createElement: () => ({ click: vi.fn() }) });
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+      exported = blob as Blob;
+      return "blob:test";
+    });
+    downloadParticipantReport(event, rows, true);
+    expect(await exported!.text()).toContain('"昼食希望（変更前）"');
+  });
+
   it("filters and orders events without mutating the source", () => {
     const events = [
       {

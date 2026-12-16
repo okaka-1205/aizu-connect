@@ -7,8 +7,10 @@ import type { EventApplication } from "../../types/domain";
 
 export function EventChange({
   application,
+  startAt,
 }: {
   application: EventApplication;
+  startAt?: EventApplication["eventStartAt"];
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -55,13 +57,15 @@ export function EventChange({
             >
               参加を継続
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setConfirm(true)}
-            >
-              日程・会場変更のため辞退
-            </button>
+            {startAt && Date.now() < startAt.toMillis() && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirm(true)}
+              >
+                日程・会場変更のため辞退
+              </button>
+            )}
           </>
         )}
       {error && <p role="alert">{error}</p>}

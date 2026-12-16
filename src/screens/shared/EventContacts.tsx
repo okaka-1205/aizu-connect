@@ -19,6 +19,7 @@ type Note = {
   important: boolean;
   requiresAck: boolean;
   confirmed?: boolean;
+  canConfirm?: boolean;
   count?: number;
   pending?: string[];
   remindedToday?: boolean;
@@ -43,18 +44,24 @@ export function EventContacts({
   noticeId,
   start = "notices",
   manager = false,
+  initialThread,
+  onThreadViewed,
   onClose,
 }: {
   eventId: string;
   noticeId?: string;
   start?: "notices" | "inquiries";
   manager?: boolean;
+  initialThread?: string;
+  onThreadViewed?: (thread: string) => void;
   onClose: () => void;
 }) {
   const ref = useDialogAccessibility<HTMLDivElement>(onClose);
   const [view, setView] = useState(start);
+  const threadViewed = useRef(onThreadViewed);
+  useEffect(() => { threadViewed.current = onThreadViewed; }, [onThreadViewed]);
   const [result, setResult] = useState<Notices>();
-  const [thread, setThread] = useState("");
+  const [thread, setThread] = useState(initialThread ?? "");
   const [selectedThread, setSelectedThread] = useState<Thread>();
   const [threads, setThreads] = useState<Thread[]>([]);
   const [inquirySearch, setInquirySearch] = useState("");
@@ -97,7 +104,10 @@ export function EventContacts({
           targetId: thread,
         })
           .then((value) => {
-            if (current) setReplies(value);
+            if (current) {
+              setReplies(value);
+              if (thread) threadViewed.current?.(thread);
+            }
           })
           .catch((e) => {
             if (current) setError(getFirebaseErrorMessage(e));
@@ -123,7 +133,7 @@ export function EventContacts({
         page.threads,
       );
       setSelectedThread((previous) =>
-        page.threads.find((row) => row.id === previous?.id) ?? previous,
+        page.threads.find((row) => row.id === thread) ?? previous,
       );
       setNextInquiry(page.next);
     }).catch((error) => {
@@ -135,7 +145,7 @@ export function EventContacts({
       if (active) setLoadingThreads(false);
     });
     return () => { active = false; };
-  }, [cursor, eventId, inquirySearch, manager, unresolved, version, view]);
+  }, [cursor, eventId, inquirySearch, manager, thread, unresolved, version, view]);
   const run = async (fn: () => Promise<void>, update = true) => {
     setPending(true);
     setError("");
@@ -360,7 +370,7 @@ export function EventContacts({
                   </button>
                 )}
                 {note.requiresAck &&
-                  (result.manager ? (
+                  (result.manager && (
                     <>
                       <p>
                         確認済み{" "}
@@ -393,7 +403,8 @@ export function EventContacts({
                         未確認者に再通知
                       </button>
                     </>
-                  ) : (
+                  ))}
+                {note.requiresAck && note.canConfirm && (
                     <button
                       type="button"
                       disabled={pending || note.confirmed}
@@ -405,7 +416,7 @@ export function EventContacts({
                     >
                       {note.confirmed ? "確認済み" : "確認しました"}
                     </button>
-                  ))}
+                  )}
               </article>
             ))}
           </>
@@ -443,8 +454,8 @@ export function EventContacts({
                     }}
                   >
                     <option value="">問い合わせを選ぶ</option>
-                    {selectedThread && !threads.some((row) => row.id === thread) && (
-                      <option value={thread}>{selectedThread.name}（表示中）</option>
+                    {thread && !threads.some((row) => row.id === thread) && (
+                      <option value={thread}>{selectedThread?.name ?? "通知の問い合わせ"}（表示中）</option>
                     )}
                     {threads.map((row) => (
                       <option value={row.id} key={row.id}>
