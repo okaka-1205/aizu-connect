@@ -289,7 +289,7 @@ async function readFirestoreDocument(pathname: string) {
   if (!response.ok)
     throw new Error(`Firestore read failed: ${response.status}`);
   return (await response.json()) as {
-    fields?: Record<string, { stringValue?: string; integerValue?: string }>;
+    fields?: Record<string, { stringValue?: string; integerValue?: string; booleanValue?: boolean }>;
   };
 }
 
@@ -826,6 +826,11 @@ test.describe("emulator-backed role flows", () => {
     const suffix = projectSuffix(testInfo.project.name);
     const eventId = `inquiry-notify-${suffix}-${Date.now()}`;
     const otherEvent = eventId + "-other";
+    const studentId = "student-e2e-" + suffix;
+    const inquiryMessageId = (id: string) => createHash("sha256")
+      .update(JSON.stringify([studentId, id + "-inquiry"]))
+      .digest("hex").slice(0, 48);
+    const notificationPath = (id: string) => `notifications/inquiry_${inquiryMessageId(id)}`;
     const title = "問い合わせ通知の確認企画";
     const otherTitle = title + "（別企画）";
     const {fields: base} = await readFirestoreDocument("events/event-e2e-open-" + suffix);
@@ -866,19 +871,23 @@ test.describe("emulator-backed role flows", () => {
       await contact.getByRole("button", {name: "閉じる", exact: true}).click();
       await expect(first).toHaveCount(0);
       await expect(second).toBeVisible();
+      // The list can hide a notification optimistically while the write is pending.
+      await expect.poll(async () =>
+        (await readFirestoreDocument(notificationPath(eventId))).fields?.isRead?.booleanValue,
+      ).toBe(true);
+      expect(
+        (await readFirestoreDocument(notificationPath(otherEvent))).fields?.isRead?.booleanValue,
+      ).toBe(false);
       await page.reload();
       await expect(panel.locator("summary")).toBeVisible();
       await panel.locator("summary").click();
       await expect(first).toHaveCount(0);
       await expect(second).toBeVisible();
     } finally {
-      const studentId = "student-e2e-" + suffix;
       for (const id of [eventId, otherEvent]) {
-        const messageId = createHash("sha256")
-          .update(JSON.stringify([studentId, id + "-inquiry"]))
-          .digest("hex").slice(0, 48);
+        const messageId = inquiryMessageId(id);
         const inquiry = `events/${id}/contactInquiries/${studentId}`;
-        await deleteFirestoreDocument(`notifications/inquiry_${messageId}`);
+        await deleteFirestoreDocument(notificationPath(id));
         await deleteFirestoreDocument(`${inquiry}/messages/${messageId}`);
         await deleteFirestoreDocument(inquiry);
         await deleteFirestoreDocument("events/" + id);
