@@ -1,0 +1,229 @@
+import {createHash} from "node:crypto";
+import {FieldValue, Timestamp} from "firebase-admin/firestore";
+import {getMessaging} from "firebase-admin/messaging";
+import {onDocumentCreated} from "firebase-functions/v2/firestore";
+import {onCall, HttpsError} from "firebase-functions/v2/https";
+import {
+  activeCallableOptions,
+  activeCreator,
+  verifiedUid,
+} from "../lib/activeCallable";
+import {db} from "../lib/firebaseAdmin";
+import {canReceiveNotice} from "../services/eventContacts";
+
+const kinds = ["confirmed", "cancelled", "important"] as const;
+type Kind = (typeof kinds)[number];
+const titles = {
+  confirmed: "参加が確定しました",
+  cancelled: "イベントが中止になりました",
+  important: "主催者から重要連絡が届きました",
+};
+/**
+ * Filters in-app notification types accepted for Web Push.
+ * @param {FirebaseFirestore.DocumentData} item The notification record.
+ * @return {Kind|null} The notification preference, when supported.
+ */
+export function externalNotificationKind(
+  item: FirebaseFirestore.DocumentData,
+): Kind | null {
+  if (item.type === "event_cancelled") return "cancelled";
+  if (item.type === "important_notice") return "important";
+  return item.type === "application_updated" &&
+    item.applicationStatus === "confirmed" ?
+    "confirmed" :
+    null;
+}
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+
+export const configureWebPush = onCall(activeCallableOptions, (request) => {
+  const uid = verifiedUid(request);
+  const {action, deviceId, token, preferences} = request.data ?? {};
+  if (typeof deviceId !== "string" || !/^[a-f\d-]{36}$/i.test(deviceId)) {
+    throw new HttpsError("invalid-argument", "端末IDが不正です。");
+  }
+  return db.runTransaction(async (tx) => {
+    await activeCreator(tx, uid);
+    const pref = db.doc(`users/${uid}/webPush/preferences`);
+    const device = db.doc(`pushDevices/${deviceId}`);
+    const snapshot = await tx.get(device);
+    if (action === "read") {
+      const previous = (await tx.get(pref)).data();
+      return {
+        registered: snapshot.get("uid") === uid,
+        preferences: previous ?? null,
+      };
+    }
+    if (action === "remove") {
+      if (snapshot.get("uid") === uid) tx.delete(device);
+      return {registered: false};
+    }
+    if (
+      action !== "register" ||
+      typeof token !== "string" ||
+      !/^[A-Za-z0-9_:\-.]{20,4096}$/.test(token) ||
+      !kinds.every((kind) => typeof preferences?.[kind] === "boolean")
+    ) {
+      throw new HttpsError(
+        "invalid-argument",
+        "通知設定を確認してください。",
+      );
+    }
+    const same = (
+      await tx.get(
+        db
+          .collection("pushDevices")
+          .where("tokenHash", "==", hash(token))
+          .limit(10),
+      )
+    ).docs;
+    const all = (
+      await tx.get(
+        db.collection("pushDevices").where("uid", "==", uid).limit(11),
+      )
+    ).docs;
+    if (all.length >= 10 && !all.some((d) => d.id === deviceId)) {
+      throw new HttpsError(
+        "resource-exhausted",
+        "登録済み端末を解除してから設定してください。",
+      );
+    }
+    for (const previous of same) {
+      if (previous.id !== deviceId) tx.delete(previous.ref);
+    }
+    tx.set(device, {
+      uid,
+      token,
+      tokenHash: hash(token),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    tx.set(
+      pref,
+      Object.fromEntries(kinds.map((kind) => [kind, preferences[kind]])),
+    );
+    return {registered: true};
+  });
+});
+
+export const dispatchWebPush = onDocumentCreated(
+  {
+    document: "notifications/{id}",
+    region: "asia-northeast1",
+    retry: true,
+  },
+  async (event) => {
+    // FCM has no emulator. Integration tests exercise the selection policy
+    // without dispatching device notifications.
+    if (
+      process.env.FUNCTIONS_EMULATOR === "true" ||
+      process.env.ENABLE_WEB_PUSH !== "true"
+    ) {
+      return;
+    }
+    const item = event.data?.data();
+    const kind = item && externalNotificationKind(item);
+    if (!item || !kind || typeof item.recipientId !== "string") return;
+    const uid = item.recipientId;
+    const devices = await db
+      .collection("pushDevices")
+      .where("uid", "==", uid)
+      .limit(10)
+      .get();
+    const origin =
+      process.env.WEB_PUSH_APP_ORIGIN ??
+      "https://aizu-connect-prod.web.app";
+    const url = new URL("/", origin);
+    if (url.protocol !== "https:") {
+      throw new Error("HTTPS Web Push origin required");
+    }
+    url.searchParams.set("push", event.params.id);
+    for (const device of devices.docs) {
+      if (
+        kind === "important" &&
+        !(await canReceiveNotice(
+          item.targetId,
+          item.noticeId,
+          uid,
+          item.reminder === true,
+        ))
+      ) {
+        continue;
+      }
+      const delivery = db.doc(
+        `pushReceipts/${hash(event.params.id + "_" + device.id)}`,
+      );
+      const token = await db.runTransaction(async (tx) => {
+        const [done, account, pref, registered, notification] =
+          await tx.getAll(
+            delivery,
+            db.doc(`users/${uid}`),
+            db.doc(`users/${uid}/webPush/preferences`),
+            device.ref,
+            event.data!.ref,
+          );
+        if (
+          done.exists ||
+          notification.get("isRead") !== false ||
+          account.get("status") !== "active" ||
+          pref.get(kind) !== true ||
+          registered.get("uid") !== uid
+        ) {
+          return null;
+        }
+        if (kind !== "important") {
+          const application = (
+            await tx.get(db.doc(`eventApplications/${item.targetId}`))
+          ).data();
+          if (!application || application.studentId !== uid) return null;
+          const event = (
+            await tx.get(db.doc(`events/${application.eventId}`))
+          ).data();
+          if (
+            kind === "confirmed" &&
+            (application.status !== "confirmed" ||
+              event?.status !== "published" ||
+              (await tx.get(db.doc(`notificationPreferences/${uid}`))).get(
+                "applicationUpdates",
+              ) === false)
+          ) {
+            return null;
+          }
+          if (kind === "cancelled" && event?.status !== "cancelled") {
+            return null;
+          }
+        }
+        tx.create(delivery, {
+          state: "claimed",
+          uid,
+          expiresAt: Timestamp.fromMillis(Date.now() + 7 * 86400_000),
+        });
+        return String(registered.get("token"));
+      });
+      if (!token) continue;
+      try {
+        await getMessaging().send({
+          token,
+          data: {title: titles[kind], url: url.href, tag: event.params.id},
+          webpush: {headers: {TTL: "3600"}},
+        });
+        await delivery.update({state: "sent"});
+      } catch (error) {
+        const code = (error as {code?: string}).code;
+        if (
+          code === "messaging/registration-token-not-registered" ||
+          code === "messaging/invalid-registration-token"
+        ) {
+          await db.runTransaction(async (tx) => {
+            if ((await tx.get(device.ref)).get("token") === token) {
+              tx.delete(device.ref);
+            }
+            tx.update(delivery, {state: "expired"});
+          });
+        } else {
+          // FCM may have accepted the interrupted request. Avoid duplicates.
+          // for the same device and leave the in-app notification available.
+          await delivery.update({state: "unconfirmed"});
+        }
+      }
+    }
+  },
+);

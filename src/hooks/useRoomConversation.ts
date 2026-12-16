@@ -57,7 +57,7 @@ export function useRoomConversation({
   }, [roomId, setNotice, userId]);
 
   return {
-    chatMessages: messages,
+    chatMessages: messages.filter((message) => message.roomId === roomId),
     hasOlderChatMessages: hasOlderMessages,
     chatReadReceipts: readReceipts,
     loadOlderMessages,

@@ -21,7 +21,8 @@ import {
   downloadActivityPortfolioPdf,
   indexEventsById,
 } from "../../lib/eventUtils";
-import { saveEventSurvey } from "../../repositories/engagementRepository";
+import { ActivitySurvey, type SurveyDraft } from "./ActivitySurvey";
+import type { Arrival } from "../../hooks/useEntry";
 import type {
   ActivityRecord,
   AizuEvent,
@@ -29,17 +30,22 @@ import type {
   Tab,
 } from "../../types/domain";
 import { applicationStatusLabel } from "../shared/applicationStatus";
+import { EventContactButton } from "../shared/EventContacts";
+import { EventChange } from "./EventChange";
+import { activitySchedule } from "../../lib/applicationForms";
 
 export function ActivityTab(props: {
   applications: EventApplication[];
+  arrival?: Arrival|null;
   activities: ActivityRecord[];
   userName: string;
   activityYear: number;
   activityByMonth: { month: number; count: number }[];
   events: AizuEvent[];
-  setSelectedEventId: (id: string) => void;
+  onOpenEvent: (id: string) => void;
   setActiveTab: (tab: Tab) => void;
   onOpenMessages: (eventId: string) => void;
+  onEditApplication?: (application: EventApplication) => void;
   onCancelApplication: (application: EventApplication) => void;
   onCheckIn: (application: EventApplication, code: string) => Promise<void>;
   hasMoreApplications?: boolean;
@@ -53,16 +59,9 @@ export function ActivityTab(props: {
   const [checkingInId, setCheckingInId] = useState<string | null>(null);
   const [checkInError, setCheckInError] = useState("");
   const [checkInErrorId, setCheckInErrorId] = useState<string | null>(null);
-  const [surveyDrafts, setSurveyDrafts] = useState<
-    Record<string, { rating: number; comment: string; recommend: boolean }>
-  >({});
-  const [savedSurveyIds, setSavedSurveyIds] = useState<string[]>([]);
-  const pendingSurveyIds = useRef(new Set<string>());
-  const [savingSurveyIds, setSavingSurveyIds] = useState<string[]>([]);
-  const [surveyErrors, setSurveyErrors] = useState<Record<string, string>>({});
-  const [activityView, setActivityView] = useState<
-    "upcoming" | "history" | "records"
-  >("upcoming");
+  const [surveyDrafts,setSurveyDrafts]=useState<Record<string, SurveyDraft>>({});
+  const focusedId=useRef("");
+  const [activityView,setActivityView]=useState<"upcoming"|"history"|"records">("upcoming");
   const eventsById = useMemo(
     () => indexEventsById(props.events),
     [props.events],
@@ -77,25 +76,22 @@ export function ActivityTab(props: {
       }),
     [props.applications, activityView],
   );
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const eventId = params.get("checkInEvent");
-    const code = params.get("checkInCode");
-    if (!eventId || !code || !/^\d{6}$/.test(code)) return;
-    const application = props.applications.find(
-      (item) => item.eventId === eventId && item.status === "confirmed",
-    );
-    if (!application) return;
-    setCheckInCodes((current) => ({ ...current, [application.id]: code }));
-    const url = new URL(window.location.href);
-    url.searchParams.delete("checkInEvent");
-    url.searchParams.delete("checkInCode");
-    window.history.replaceState(
-      window.history.state,
-      "",
-      `${url.pathname}${url.search}${url.hash}`,
-    );
-  }, [props.applications]);
+  const arrival=props.arrival;
+  useEffect(()=>{
+    if(!arrival||focusedId.current===arrival.application.id)return;
+    const {application,code}=arrival;
+    const targetView=["pending","waitlisted","confirmed"].includes(application.status)?"upcoming":"history";
+    if(activityView!==targetView){setActivityView(targetView);return;}
+    if(code)setCheckInCodes(current=>({...current,[application.id]:code}));
+    const frame=requestAnimationFrame(()=>{
+      const row=document.getElementById("activity-"+application.id);
+      if(!row)return;
+      focusedId.current=application.id;
+      row.scrollIntoView({block:"center"});
+      (row.querySelector<HTMLInputElement>(".student-check-in input")??row).focus({preventScroll:true});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[arrival,activityView]);
   const verifiedActivities = props.activities.filter(
     (activity) => activity.verificationStatus === "verified",
   );
@@ -105,41 +101,6 @@ export function ActivityTab(props: {
   const portfolioTakeaways = Array.from(
     new Set(verifiedActivities.flatMap((activity) => activity.takeaways ?? [])),
   ).slice(0, 5);
-  const submitSurvey = async (application: EventApplication) => {
-    if (
-      pendingSurveyIds.current.has(application.id) ||
-      savedSurveyIds.includes(application.id)
-    )
-      return;
-    pendingSurveyIds.current.add(application.id);
-    setSavingSurveyIds((current) => [...current, application.id]);
-    setSurveyErrors((current) => ({ ...current, [application.id]: "" }));
-    const survey = surveyDrafts[application.id] ?? {
-      rating: 5,
-      comment: "",
-      recommend: true,
-    };
-    try {
-      await saveEventSurvey(
-        application.studentId,
-        application.eventId,
-        survey.rating,
-        survey.comment,
-        survey.recommend,
-      );
-      setSavedSurveyIds((current) => [...current, application.id]);
-    } catch (error) {
-      setSurveyErrors((current) => ({
-        ...current,
-        [application.id]: getFirebaseErrorMessage(error),
-      }));
-    } finally {
-      pendingSurveyIds.current.delete(application.id);
-      setSavingSurveyIds((current) =>
-        current.filter((id) => id !== application.id),
-      );
-    }
-  };
   return (
     <section className="tab-page activity-page">
       <div className="page-title">
@@ -207,19 +168,14 @@ export function ActivityTab(props: {
           ) : (
             visibleApplications.map((application) => {
               const relatedEvent = eventsById.get(application.eventId);
-              const eventDate =
-                relatedEvent?.startAt?.toDate() ??
-                application.eventStartAt?.toDate();
-              const eventEndDate =
-                relatedEvent?.endAt?.toDate() ??
-                application.eventEndAt?.toDate() ??
-                relatedEvent?.startAt?.toDate() ??
-                application.eventStartAt?.toDate();
+              const schedule = activitySchedule(application, relatedEvent);
+              const eventDate = schedule.startAt?.toDate();
+              const eventEndDate = schedule.endAt?.toDate();
               const canSubmitSurvey =
                 eventEndDate !== undefined &&
                 eventEndDate.getTime() <= Date.now();
               return (
-                <div className="application-item" key={application.id}>
+                <div className="application-item" key={application.id} id={"activity-"+application.id} tabIndex={-1}>
                   <div className="date-block">
                     <strong>{eventDate?.getDate() ?? "--"}</strong>
                     <span>
@@ -227,7 +183,7 @@ export function ActivityTab(props: {
                     </span>
                   </div>
                   <div className="application-copy">
-                    <strong>{application.eventTitle}</strong>
+                      <strong>{schedule.title}</strong>
                     <span>{application.organizationName}</span>
                     {application.status === "waitlisted" &&
                       application.waitlistPosition && (
@@ -240,13 +196,13 @@ export function ActivityTab(props: {
                         <small>{application.cancellationReason}</small>
                       )}
                     <div className="application-quick-actions">
-                      {relatedEvent && (
+                      {props.onEditApplication && ["pending","waitlisted","confirmed"].includes(application.status) && (
+                        <button type="button" onClick={()=>props.onEditApplication?.(application)}>回答の確認・訂正</button>
+                      )}
+                      {(relatedEvent || ["pending", "waitlisted", "confirmed", "attended"].includes(application.status)) && (
                         <button
                           type="button"
-                          onClick={() => {
-                            props.setSelectedEventId(relatedEvent.id);
-                            props.setActiveTab("search");
-                          }}
+                          onClick={() => props.onOpenEvent(application.eventId)}
                         >
                           <Eye size={13} />
                           詳細を見る
@@ -261,7 +217,9 @@ export function ActivityTab(props: {
                         <MessageCircle size={13} />
                         連絡を見る
                       </button>
+                      {["pending","waitlisted","confirmed","attended"].includes(application.status)&&<EventContactButton eventId={application.eventId} label="お知らせ・個別相談"/>}
                     </div>
+                    <EventChange application={application}/>
                     {application.status === "confirmed" && (
                       <form
                         className="student-check-in"
@@ -335,94 +293,7 @@ export function ActivityTab(props: {
                       </small>
                     )}
                     {application.status === "attended" && canSubmitSurvey && (
-                      <div className="event-survey-form">
-                        <strong>開催後アンケート</strong>
-                        <select
-                          aria-label={`${application.eventTitle}の満足度`}
-                          disabled={savingSurveyIds.includes(application.id)}
-                          value={surveyDrafts[application.id]?.rating ?? 5}
-                          onChange={(event) =>
-                            setSurveyDrafts((current) => ({
-                              ...current,
-                              [application.id]: {
-                                rating: Number(event.target.value),
-                                comment: current[application.id]?.comment ?? "",
-                                recommend:
-                                  current[application.id]?.recommend ?? true,
-                              },
-                            }))
-                          }
-                        >
-                          {[5, 4, 3, 2, 1].map((rating) => (
-                            <option key={rating} value={rating}>
-                              満足度 {rating}
-                            </option>
-                          ))}
-                        </select>
-                        <textarea
-                          aria-label={`${application.eventTitle}の感想`}
-                          disabled={savingSurveyIds.includes(application.id)}
-                          maxLength={1000}
-                          placeholder="感想や改善してほしい点"
-                          value={surveyDrafts[application.id]?.comment ?? ""}
-                          onChange={(event) =>
-                            setSurveyDrafts((current) => ({
-                              ...current,
-                              [application.id]: {
-                                rating: current[application.id]?.rating ?? 5,
-                                comment: event.target.value,
-                                recommend:
-                                  current[application.id]?.recommend ?? true,
-                              },
-                            }))
-                          }
-                        />
-                        <label>
-                          <input
-                            type="checkbox"
-                            disabled={savingSurveyIds.includes(application.id)}
-                            checked={
-                              surveyDrafts[application.id]?.recommend ?? true
-                            }
-                            onChange={(event) =>
-                              setSurveyDrafts((current) => ({
-                                ...current,
-                                [application.id]: {
-                                  rating: current[application.id]?.rating ?? 5,
-                                  comment:
-                                    current[application.id]?.comment ?? "",
-                                  recommend: event.target.checked,
-                                },
-                              }))
-                            }
-                          />
-                          友人にもおすすめしたい
-                        </label>
-                        <button
-                          type="button"
-                          disabled={
-                            savedSurveyIds.includes(application.id) ||
-                            savingSurveyIds.includes(application.id)
-                          }
-                          onClick={() => void submitSurvey(application)}
-                        >
-                          {savingSurveyIds.includes(application.id)
-                            ? "送信中…"
-                            : savedSurveyIds.includes(application.id)
-                              ? "回答済み"
-                              : "アンケートを送信"}
-                        </button>
-                        {surveyErrors[application.id] && (
-                          <small className="inline-error" role="alert">
-                            {surveyErrors[application.id]}
-                          </small>
-                        )}
-                        {savedSurveyIds.includes(application.id) && (
-                          <small role="status">
-                            アンケートを送信しました。
-                          </small>
-                        )}
-                      </div>
+                      <ActivitySurvey application={application} draft={surveyDrafts[application.id]} onChange={draft=>setSurveyDrafts(current=>({...current,[application.id]:draft}))}/>
                     )}
                   </div>
                   <span className="status-chip">

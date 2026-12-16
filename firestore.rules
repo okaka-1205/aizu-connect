@@ -11,6 +11,10 @@ rules_version = '2';
 // - eventCheckIns/checkInAttempts/functionReceipts/adminOperations:
 //   server-owned operational state; clients cannot write attempt/receipt data.
 // - chatAttachmentUploads: server-only pending file attempts; clients cannot write.
+// - eventRevisions: unapproved event changes, readable by owner or administrator.
+// - eventStaff/operators|history: server-written assignments and operation history.
+// - events/contactNotices|contactInquiries|polls|recruitment and pushDevices:
+//   callable-only data, including private replies, answers and push tokens.
 // - deletionLocks: server-only identifier tombstones, retained after deletion.
 // All unmatched paths are denied at the end of this file.
 
@@ -505,7 +509,34 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function activeEventRole(eventId, roles) {
+      return isActiveCreator() && exists(
+        /databases/$(database)/documents/eventStaff/$(eventId)/operators/$(request.auth.uid)
+      ) && get(
+        /databases/$(database)/documents/eventStaff/$(eventId)/operators/$(request.auth.uid)
+      ).data.status == 'active' && get(
+        /databases/$(database)/documents/eventStaff/$(eventId)/operators/$(request.auth.uid)
+      ).data.role in roles;
+    }
+
+    match /eventStaff/{eventId} {
+      match /operators/{operatorId} {
+        allow read: if isActiveCreator() &&
+          get(/databases/$(database)/documents/events/$(eventId)).data.createdBy == request.auth.uid;
+        allow write: if false;
+      }
+      match /history/{operationId} {
+        allow read: if isActiveCreator() &&
+          get(/databases/$(database)/documents/events/$(eventId)).data.createdBy == request.auth.uid;
+      }
+    }
+
+    match /{any=**}/operators/{operatorId} {
+      allow read: if isActiveCreator() && resource.data.uid == request.auth.uid;
+    }
+
     match /events/{eventId} {
+      allow get: if activeEventRole(eventId, ['deputy']);
       allow read: if isAdmin()
         || (isActiveStudent() && resource.data.status == 'published')
         || (isActiveCreator() && resource.data.createdBy == request.auth.uid);
@@ -526,6 +557,12 @@ service cloud.firestore {
           && request.resource.data.updatedAt is timestamp
         );
       allow delete: if false;
+    }
+
+    match /eventRevisions/{eventId} {
+      allow read: if isAdmin()
+        || (isActiveCreator() && resource.data.createdBy == request.auth.uid);
+      allow write: if false;
     }
 
     match /eventApplications/{applicationId} {
@@ -569,6 +606,9 @@ service cloud.firestore {
             !get(
               /databases/$(database)/documents/events/$(resource.data.eventId)
             ).data.keys().hasAny(['cancellationDeadline'])
+            || get(
+              /databases/$(database)/documents/events/$(resource.data.eventId)
+            ).data.cancellationDeadline == null
             || request.time <= get(
               /databases/$(database)/documents/events/$(resource.data.eventId)
             ).data.cancellationDeadline
@@ -627,7 +667,8 @@ service cloud.firestore {
         && validLatestMessage()
         || (
           isActiveCreator()
-          && roomEvent().data.createdBy == request.auth.uid
+          && (roomEvent().data.createdBy == request.auth.uid
+            || activeEventRole(resource.data.eventId, ['communication']))
           && resource.data.roomType == 'event'
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'pinnedMessage', 'organizerNotice', 'updatedAt'
@@ -889,7 +930,7 @@ service cloud.firestore {
         || (isActiveCreator()
           && get(/databases/$(database)/documents/events/$(eventId)).data.createdBy
             == request.auth.uid);
-      allow create, update: if isActiveStudent()
+      allow create: if isActiveStudent()
         && eventNotDeleting(eventId)
         && request.auth.uid == userId
         && exists(

@@ -1,7 +1,6 @@
 import {
   collection,
   doc,
-  endAt,
   getDoc,
   getDocs,
   limit,
@@ -10,16 +9,14 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  startAt,
   updateDoc,
   where,
-  writeBatch,
 } from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
 import {
   Check,
   ChevronLeft,
   ChevronRight,
-  Download,
   Flag,
   Link as LinkIcon,
   Loader2,
@@ -37,6 +34,7 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { ImageCropDialog } from "../../components/ImageCropDialog";
 import { NoticeBanner } from "../../components/ui/AppPrimitives";
 import { useNoticeState } from "../../hooks/useNoticeState";
+import { useRoomDrafts } from "../../hooks/useRoomDrafts";
 import { useRoomConversation } from "../../hooks/useRoomConversation";
 import {
   getFirebaseErrorMessage,
@@ -47,7 +45,7 @@ import {
   revokeObjectUrl,
   timestampMillis,
 } from "../../lib/eventUtils";
-import { db } from "../../lib/firebase";
+import { db, functions } from "../../lib/firebase";
 import { uploadImage } from "../../lib/storage";
 import {
   loadChatPreferencesForRooms,
@@ -72,6 +70,8 @@ import type {
 } from "../../types/domain";
 import { AccountDeletionPanel } from "../shared/AccountDeletionPanel";
 import { EventDrawer } from "../shared/EventDrawer";
+import { EventContactButton } from "../shared/EventContacts";
+import { EventQuestionnaires } from "../shared/EventQuestionnaires";
 import { MessagesTab } from "../shared/MessagesTab";
 import {
   ActionReasonDialog,
@@ -80,12 +80,16 @@ import {
 } from "../shared/RoleScreenPrimitives";
 import { applicationStatusLabel } from "../shared/applicationStatus";
 import { EventSurveyResults } from "./components/EventSurveyResults";
+import { RecruitmentLink } from "./components/RecruitmentLink";
 import { OrganizationEventForm } from "./components/OrganizationEventForm";
+import { ParticipantReport } from "./components/ParticipantReport";
 import { OrganizationNavigation } from "./components/OrganizationNavigation";
+import { StaffManager, StaffAssignments } from "./components/EventStaff";
+import { EventSeries } from "./components/EventSeries";
+import { usePendingTotal, useEventApplicants } from "./hooks/useApplicantData";
 import { useOrganizationEventEditor } from "./hooks/useOrganizationEventEditor";
 import {
   countUnreadChats,
-  downloadParticipantReport,
   filterOrganizationApplications,
   filterOrganizationEvents,
   summarizeApplicants,
@@ -132,13 +136,15 @@ export function OrganizationDashboard({
   const [eventQueryLimit, setEventQueryLimit] = useState(50);
   const [hasMoreManagedEvents, setHasMoreManagedEvents] = useState(false);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [applications, setApplications] = useState<EventApplication[]>([]);
+  const pendingTotal = usePendingTotal(appUser.uid);
+  const applicantData = useEventApplicants(appUser.uid, selectedEventId);
+  const applications = useMemo(() => Array.isArray(applicantData) ? applicantData : [], [applicantData]);
   const [notice, noticeTone, setNotice] = useNoticeState();
   const [chatRooms, setChatRooms] = useState<ChatRoom[]>([]);
   const [chatRoomQueryLimit, setChatRoomQueryLimit] = useState(50);
   const [hasMoreChatRooms, setHasMoreChatRooms] = useState(false);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
-  const [messageDraft, setMessageDraft] = useState("");
+  const {messageDraft, setMessageDraft, sendDraft} = useRoomDrafts(appUser.uid, activeRoomId);
   const [chatPreferences, setChatPreferences] = useState<ChatPreference[]>([]);
   const mutedChatRoomIds = useMemo(
     () =>
@@ -184,10 +190,11 @@ export function OrganizationDashboard({
     "all" | EventApplication["status"]
   >("all");
   const [participantQueryLimit, setParticipantQueryLimit] = useState(50);
-  const [hasMoreParticipants, setHasMoreParticipants] = useState(false);
   const [selectedApplicantIds, setSelectedApplicantIds] = useState<string[]>(
     [],
   );
+  const [bulkTarget,setBulkTarget]=useState<{eventId:string;title:string;ids:string[];scope:string}|null>(null);
+  const [bulkBusy,setBulkBusy]=useState(false);
   const [eventCancellationTarget, setEventCancellationTarget] =
     useState<AizuEvent | null>(null);
   const [checkInCode, setCheckInCode] = useState("");
@@ -246,7 +253,7 @@ export function OrganizationDashboard({
       });
     });
   };
-  const visibleApplications = useMemo(
+  const filteredApplications = useMemo(
     () =>
       filterOrganizationApplications(
         applications,
@@ -255,6 +262,13 @@ export function OrganizationDashboard({
       ),
     [applicantSearch, applicantStatusFilter, applications],
   );
+  const visibleApplications = filteredApplications.slice(0, participantQueryLimit);
+  const pendingIds=filteredApplications.filter(row=>row.status==="pending").map(row=>row.id);
+  const hasMoreParticipants = filteredApplications.length > participantQueryLimit;
+  const applicantFilterLabel = [
+    applicantSearch.trim() ? `検索「${applicantSearch.trim()}」` : "検索条件なし",
+    applicantStatusFilter === "all" ? "すべての状態" : applicationStatusLabel(applicantStatusFilter),
+  ].join("・");
   const applicantMetrics = useMemo(
     () => summarizeApplicants(applications),
     [applications],
@@ -312,9 +326,17 @@ export function OrganizationDashboard({
       })) as AizuEvent[],
     );
   }, [appUser.uid, eventQueryLimit]);
+  const editManagedEvent=async(event:AizuEvent)=>{
+    try{
+      const proposal=event.status==="published"?await getDocs(query(
+        collection(db,"eventRevisions"),where("createdBy","==",appUser.uid),
+      )):null;
+      const draft=proposal?.docs.find(item=>item.id===event.id);
+      beginEditEvent(draft?({...event,...draft.data(),status:event.status,id:event.id} as AizuEvent):event);
+    }catch(error){setNotice(getFirebaseErrorMessage(error),"error");}
+  };
   const editor = useOrganizationEventEditor({
     appUser,
-    events,
     organizationName,
     loadEvents,
     showOrganizationView,
@@ -337,7 +359,6 @@ export function OrganizationDashboard({
     isEventPreviewOpen,
     setIsEventPreviewOpen,
     setEventImageInputKey,
-    selectedTemplate,
     beginEditEvent,
     duplicateEvent,
     buildPreviewEvent,
@@ -390,56 +411,9 @@ export function OrganizationDashboard({
   }, [appUser.uid, notificationQueryLimit, setNotice]);
 
   useEffect(() => {
-    if (!selectedEventId) {
-      setApplications([]);
-      setHasMoreParticipants(false);
-      return;
-    }
-    const normalizedSearch = applicantSearch.trim().toLocaleLowerCase("ja-JP");
-    const applicationsQuery = normalizedSearch
-      ? query(
-          collection(db, "eventApplications"),
-          where("organizationId", "==", appUser.uid),
-          where("eventId", "==", selectedEventId),
-          orderBy("studentNameLower", "asc"),
-          startAt(normalizedSearch),
-          endAt(`${normalizedSearch}\uf8ff`),
-          limit(participantQueryLimit + 1),
-        )
-      : query(
-          collection(db, "eventApplications"),
-          where("organizationId", "==", appUser.uid),
-          where("eventId", "==", selectedEventId),
-          orderBy("createdAt", "desc"),
-          limit(participantQueryLimit + 1),
-        );
-    return onSnapshot(
-      applicationsQuery,
-      (snapshot) => {
-        setHasMoreParticipants(snapshot.size > participantQueryLimit);
-        setApplications(
-          snapshot.docs
-            .slice(0, participantQueryLimit)
-            .map((applicationDoc) => ({
-              id: applicationDoc.id,
-              ...applicationDoc.data(),
-            })) as EventApplication[],
-        );
-      },
-      () => setNotice("参加者情報を取得できませんでした。", "error"),
-    );
-  }, [
-    appUser.uid,
-    applicantSearch,
-    participantQueryLimit,
-    selectedEventId,
-    setNotice,
-  ]);
-
-  useEffect(
-    () => setParticipantQueryLimit(50),
-    [applicantSearch, selectedEventId],
-  );
+    setParticipantQueryLimit(50);
+    setSelectedApplicantIds([]);
+  }, [applicantSearch, applicantStatusFilter, selectedEventId]);
 
   useEffect(
     () =>
@@ -484,17 +458,16 @@ export function OrganizationDashboard({
   }, [selectedEventId]);
 
   const sendOrganizationMessage = async () => {
-    if (!activeRoomId || !messageDraft.trim()) return;
-    const text = messageDraft.trim().slice(0, 2000);
-    setMessageDraft("");
+    if (!appUser) return;
     try {
-      await sendChatTextMessage(
-        activeRoomId,
-        { senderId: appUser.uid, senderName: organizationName },
-        text,
+      await sendDraft((roomId, text) =>
+        sendChatTextMessage(
+          roomId,
+          { senderId: appUser.uid, senderName: organizationName },
+          text,
+        ),
       );
     } catch (error) {
-      setMessageDraft((current) => current || text);
       setNotice(getFirebaseErrorMessage(error), "error");
     }
   };
@@ -510,8 +483,8 @@ export function OrganizationDashboard({
 
   const editMessage = useCallback(
     (chatMessage: ChatMessage, text: string) =>
-      editChatMessage(activeRoomId ?? chatMessage.roomId, chatMessage.id, text),
-    [activeRoomId],
+      editChatMessage(chatMessage.roomId, chatMessage.id, text),
+    [],
   );
   const loadMoreChatRooms = useCallback(
     () => setChatRoomQueryLimit((current) => current + 50),
@@ -580,15 +553,6 @@ export function OrganizationDashboard({
     setNotice("全体チャットのお知らせを更新しました。", "success");
   };
 
-  const exportSelectedEventReport = () => {
-    if (!selectedEvent) {
-      setNotice("レポートを出力するイベントを選択してください。", "error");
-      return;
-    }
-    downloadParticipantReport(selectedEvent, applications);
-    setNotice("参加者レポートを出力しました。", "success");
-  };
-
   const updateApplicationStatus = async (
     application: EventApplication,
     status: EventApplication["status"],
@@ -601,13 +565,11 @@ export function OrganizationDashboard({
       return;
     }
     try {
-      await updateDoc(doc(db, "eventApplications", application.id), { status });
-      setApplications((current) =>
-        current.map((item) =>
-          item.id === application.id ? { ...item, status } : item,
-        ),
-      );
-      setNotice("参加者の状態を更新しました。", "success");
+      const result=await httpsCallable<object,{updated:number}>(functions,"updateEventParticipants")({
+        eventId:application.eventId, ids:[application.id],status,
+      });
+      setNotice(result.data.updated?"参加者の状態を更新しました。":"参加者の状態が変わっています。再確認してください。",
+        result.data.updated?"success":"info");
     } catch (error) {
       setNotice(getFirebaseErrorMessage(error), "error");
     }
@@ -615,36 +577,33 @@ export function OrganizationDashboard({
 
   const bulkUpdateApplications = async (
     targetStatus: "confirmed" | "attended",
+    selection=selectedApplicantIds,
+    eventId=selectedEventId,
   ) => {
+    if(!eventId||!selection.length||bulkBusy)return;
     if (targetStatus === "attended" && !attendanceWindowOpen) {
       setNotice("出席の確定は開催3時間前から行えます。", "error");
       return;
     }
-    const targets = applications.filter(
-      (application) =>
-        selectedApplicantIds.includes(application.id) &&
-        (targetStatus === "confirmed"
-          ? application.status === "pending"
-          : application.status === "confirmed"),
-    );
-    if (targets.length === 0) {
-      setNotice("更新できる参加者を選択してください。", "error");
-      return;
-    }
-    const batch = writeBatch(db);
-    targets.forEach((application) =>
-      batch.update(doc(db, "eventApplications", application.id), {
-        status: targetStatus,
-      }),
-    );
-    await batch.commit();
-    setSelectedApplicantIds([]);
-    setNotice(
-      targetStatus === "confirmed"
-        ? `${targets.length}名を参加確定にしました。`
-        : `${targets.length}名を出席として記録しました。`,
-      "success",
-    );
+    const update=httpsCallable<{eventId:string;ids:string[];status:string},{updated:number;skipped:number}>(functions,"updateEventParticipants");
+    let updated=0,skipped=0,failed=0;
+    setBulkBusy(true);
+    try {
+      for(let offset=0;offset<selection.length;offset+=75){
+        const ids=selection.slice(offset,offset+75);
+        try{
+          const {data}=await update({eventId,ids,status:targetStatus});
+          updated+=data.updated;
+          skipped+=data.skipped;
+        }catch{failed+=ids.length;}
+      }
+      setSelectedApplicantIds([]);
+      setNotice(
+        (targetStatus==="confirmed"?`${updated}名を参加確定にしました。`:`${updated}名を出席として記録しました。`)+
+          ` 対象外 ${skipped}件・失敗 ${failed}件。`,
+        failed?"error":"success",
+      );
+    }finally{setBulkBusy(false);}
   };
 
   const saveOrganizerNote = async (
@@ -729,7 +688,7 @@ export function OrganizationDashboard({
             room.eventId === selectedEventId && room.roomType === "event",
         )
       : undefined;
-    if (selectedRoom) selectOrganizationChatRoom(selectedRoom.id);
+    if (selectedRoom && !activeRoomId) selectOrganizationChatRoom(selectedRoom.id);
     showOrganizationView("messages");
   };
 
@@ -762,12 +721,12 @@ export function OrganizationDashboard({
             </div>
             <div className="organization-home-summary" aria-label="運営状況">
               <span>
-                <strong>{events.length}</strong>
+                <strong>{events.length}{hasMoreManagedEvents ? "+" : ""}</strong>
                 <small>登録イベント</small>
               </span>
               <span>
-                <strong>{applicantMetrics.pending}</strong>
-                <small>確認待ち</small>
+                <strong aria-live="polite">{pendingTotal === "error" ? "取得失敗" : pendingTotal ?? "集計中"}</strong>
+                <small>全企画の確認待ち</small>
               </span>
               <span>
                 <strong>{unreadChatTotal}</strong>
@@ -777,8 +736,7 @@ export function OrganizationDashboard({
           </section>
           <OrganizationNavigation
             eventCount={events.length}
-            hasSelectedEvent={Boolean(selectedEvent)}
-            pendingApplicantCount={applicantMetrics.pending}
+            pendingApplicantCount={pendingTotal}
             unreadChatTotal={unreadChatTotal}
             onCreate={() => showOrganizationView("create")}
             onEvents={() => showOrganizationView("events")}
@@ -786,6 +744,9 @@ export function OrganizationDashboard({
             onMessages={openManagedMessages}
             onSettings={() => showOrganizationView("settings")}
           />
+          <StaffAssignments uid={appUser.uid} onEdit={beginEditEvent} onChat={eventId=>{
+            selectOrganizationChatRoom("event_"+eventId);showOrganizationView("messages");
+          }}/>
         </>
       ) : (
         <header className="organization-page-heading">
@@ -917,6 +878,7 @@ export function OrganizationDashboard({
                         </span>
                       </button>
                       <div className="managed-event-actions">
+                        <RecruitmentLink event={event} />
                         <button
                           type="button"
                           onClick={() => duplicateEvent(event)}
@@ -932,7 +894,7 @@ export function OrganizationDashboard({
                         ].includes(event.status) && (
                           <button
                             type="button"
-                            onClick={() => beginEditEvent(event)}
+                            onClick={() => void editManagedEvent(event)}
                           >
                             <Settings size={13} />
                             編集
@@ -1024,12 +986,6 @@ export function OrganizationDashboard({
                 revokeObjectUrl(eventImageSourcePreview);
                 setEventImageSourceFile(null);
                 setEventImageSourcePreview(null);
-                setEventImagePreview(
-                  editingEventId
-                    ? (events.find((item) => item.id === editingEventId)
-                        ?.imageUrl ?? null)
-                    : selectedTemplate.imageUrl,
-                );
                 setEventImageInputKey((current) => current + 1);
               }
             }}
@@ -1105,10 +1061,8 @@ export function OrganizationDashboard({
               >
                 イベントを変更
               </button>
-              <button type="button" onClick={exportSelectedEventReport}>
-                <Download size={15} />
-                レポート出力
-              </button>
+              {selectedEvent && <ParticipantReport key={selectedEvent.id} event={selectedEvent} applications={applications}
+                filtered={filteredApplications} filterLabel={applicantFilterLabel} ready={Array.isArray(applicantData)} setNotice={setNotice} />}
               {selectedEvent?.status === "revision_required" && (
                 <button
                   type="button"
@@ -1202,17 +1156,21 @@ export function OrganizationDashboard({
               <option value="confirmed">参加確定</option>
               <option value="attended">出席済み</option>
               <option value="absent">欠席</option>
+              <option value="rejected">見送り</option>
               <option value="cancelled">キャンセル</option>
             </select>
             <div className="row-actions">
+              <button type="button" disabled={!pendingIds.length||bulkBusy} onClick={()=>
+                setSelectedApplicantIds(pendingIds.every(id=>selectedApplicantIds.includes(id))?[]:pendingIds)
+              }>{pendingIds.length>0&&pendingIds.every(id=>selectedApplicantIds.includes(id))?
+                "確認待ちの選択を解除":"確認待ちをすべて選択"}（絞り込み全件 {pendingIds.length}人）</button>
               <button
                 type="button"
-                disabled={selectedApplicantIds.length === 0}
-                onClick={() =>
-                  void bulkUpdateApplications("confirmed").catch((error) =>
-                    setNotice(getFirebaseErrorMessage(error), "error"),
-                  )
-                }
+                disabled={!selectedEvent||selectedApplicantIds.length===0||bulkBusy}
+                onClick={()=>selectedEvent&&setBulkTarget({
+                  eventId:selectedEvent.id,title:selectedEvent.title,ids:[...selectedApplicantIds],
+                  scope:`${applicantSearch||"検索指定なし"}・${applicantStatusFilter==="all"?"全状態":applicationStatusLabel(applicantStatusFilter)}`
+                })}
               >
                 <Check size={14} />
                 選択を承認
@@ -1251,8 +1209,10 @@ export function OrganizationDashboard({
               出席・欠席の確定は、公開中のイベントで開催3時間前から操作できます。
             </p>
           )}
-          {visibleApplications.length === 0 ? (
-            <EmptyRoleState text="この活動にはまだ参加申請がありません。" />
+          {!Array.isArray(applicantData) ? (
+            <p role="status">{applicantData === "error" ? "参加者情報を取得できませんでした。" : "参加者情報を確認中…"}</p>
+          ) : visibleApplications.length === 0 ? (
+            <EmptyRoleState text={applications.length === 0 ? "この活動にはまだ参加申請がありません。" : "条件に合う参加申請はありません。"} />
           ) : (
             <div className="applicant-list">
               {visibleApplications.map((application) => (
@@ -1284,6 +1244,10 @@ export function OrganizationDashboard({
                     </div>
                     <div>
                       <strong>{application.studentName}</strong>
+                      {application.latestChangeImportant&&<small>{
+                        application.changeResponse==="continue"?"変更後も参加":
+                        application.changeResponse==="decline"?"変更により辞退":"変更への回答待ち"
+                      }</small>}
                       <small>
                         {applicationStatusLabel(application.status)}
                         {application.waitlistPosition
@@ -1450,9 +1414,13 @@ export function OrganizationDashboard({
               参加者をさらに50件読み込む
             </button>
           )}
+          {selectedEvent?.status==="published"&&<div className="event-tool"><EventContactButton eventId={selectedEvent.id} manager label="対象別のお知らせ・問い合わせ"/></div>}
+          {selectedEvent&&<StaffManager key={"staff:" + selectedEvent.id} eventId={selectedEvent.id}/>}
+          {selectedEvent&&<EventSeries key={"series:" + selectedEvent.id} event={selectedEvent}/>}
+          {selectedEvent?.status==="published"&&<EventQuestionnaires key={"questionnaires:" + selectedEvent.id} eventId={selectedEvent.id} owner previous={events}/>}
           {selectedEvent && (
             <EventSurveyResults
-              key={selectedEvent.id}
+              key={"survey:" + selectedEvent.id}
               eventId={selectedEvent.id}
             />
           )}
@@ -1570,7 +1538,7 @@ export function OrganizationDashboard({
             onEditMessage={editMessage}
             onDeleteMessage={(chatMessage) =>
               deleteChatMessage(
-                activeRoomId ?? chatMessage.roomId,
+                chatMessage.roomId,
                 chatMessage.id,
               )
             }
@@ -1610,6 +1578,13 @@ export function OrganizationDashboard({
           </div>
         </section>
       )}
+      {bulkTarget&&<ConfirmDialog title="選択した申請を承認しますか？"
+        description={`「${bulkTarget.title}」の ${bulkTarget.ids.length} 人を処理します。絞り込み条件は ${bulkTarget.scope} です。`}
+        confirmLabel="承認する" onClose={()=>setBulkTarget(null)} onConfirm={()=>{
+          const {ids,eventId}=bulkTarget;
+          setBulkTarget(null);
+          void bulkUpdateApplications("confirmed",ids,eventId);
+        }}/>}
       {pendingApplicationUpdate && (
         <ConfirmDialog
           title={

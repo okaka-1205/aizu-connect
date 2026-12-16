@@ -31,6 +31,7 @@ export function useAdminDashboardData({
   setIsLoading: (loading: boolean) => void;
 }) {
   const [pendingEvents, setPendingEvents] = useState<AizuEvent[]>([]);
+  const [proposals,setProposals]=useState<AizuEvent[]>([]);
   const [pendingUsers, setPendingUsers] = useState<AppUser[]>([]);
   const [pendingReports, setPendingReports] = useState<ReportRecord[]>([]);
   const [deletionRequests, setDeletionRequests] = useState<
@@ -147,6 +148,11 @@ export function useAdminDashboardData({
   ]);
 
   useEffect(() => {
+    const revisionsUnsubscribe=onSnapshot(
+      query(collection(db,"eventRevisions"),where("status","==","pending_review"),limit(pendingEventQueryLimit)),
+      snapshot=>setProposals(snapshot.docs.map(item=>({...item.data(),id:item.id}) as AizuEvent)),
+      ()=>setNotice("イベントの変更審査を取得できませんでした。","error"),
+    );
     const eventUnsubscribe = onSnapshot(
       query(
         collection(db, "events"),
@@ -246,6 +252,7 @@ export function useAdminDashboardData({
     );
     return () => {
       eventUnsubscribe();
+      revisionsUnsubscribe();
       userUnsubscribe();
       reportUnsubscribe();
       deletionRequestUnsubscribe();
@@ -333,7 +340,7 @@ export function useAdminDashboardData({
     setNotice,
   ]);
   return {
-    pendingEvents,
+    pendingEvents: [...proposals,...pendingEvents],
     pendingUsers,
     pendingReports,
     deletionRequests,
@@ -344,7 +351,7 @@ export function useAdminDashboardData({
     setPendingUserQueryLimit,
     setPendingReportQueryLimit,
     setDeletionRequestQueryLimit,
-    hasMorePendingEvents,
+    hasMorePendingEvents: hasMorePendingEvents||proposals.length===pendingEventQueryLimit,
     hasMorePendingUsers,
     hasMorePendingReports,
     hasMoreDeletionRequests,

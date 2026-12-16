@@ -1,0 +1,124 @@
+.event-tool {
+  min-width: 0;
+  max-width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.6;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: clamp(12px, 2vw, 20px);
+  margin-block: 12px;
+  overflow-wrap: anywhere;
+}
+.event-tool.report-dialog {
+  width: min(460px, 100%);
+  max-height: 90dvh;
+  overflow: auto;
+}
+.event-tool .join-qr {
+  width: min(100%, 236px);
+  height: auto;
+  justify-self: center;
+}
+.event-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.event-tool :is(button, summary) {
+  cursor: pointer;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.event-tool button:not(.icon-button) {
+  min-height: 40px;
+  border: 1px solid var(--line-strong);
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  color: var(--brand-strong);
+  border-radius: 9px;
+  padding: 8px 12px;
+}
+.event-tool button.primary-action {
+  color: white;
+  background: var(--brand);
+  border-color: var(--brand);
+}
+.event-tool button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.event-tool
+  :is(input:not([type="checkbox"], [type="radio"]), textarea, select) {
+  margin: 0;
+  max-width: 100%;
+  min-width: 0;
+  width: 100%;
+  font-size: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 9px;
+}
+.event-tool input:is([type="checkbox"], [type="radio"]) {
+  width: 18px;
+  height: 18px;
+  vertical-align: middle;
+  margin-inline-end: 6px;
+  accent-color: var(--brand);
+}
+.event-tool :is(fieldset, details[open], form, .event-tool-stack) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+.event-tool label {
+  font-weight: 600;
+  display: block;
+}
+.event-tool :is(p, small) {
+  font-size: 13px;
+  color: var(--muted);
+}
+.event-tool fieldset {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.event-tool h2,
+.event-tool h3 {
+  font-size: 16px;
+  font-weight: 800;
+}
+.event-tool [role="alert"] {
+  color: var(--danger);
+}
+.event-tool [role="status"] {
+  color: var(--success);
+}
+.event-tool :is(legend, summary) {
+  font-size: 14px;
+  color: var(--ink);
+  font-weight: 750;
+}
+.event-tool [hidden] {
+  display: none;
+}
+.event-multiline {
+  white-space: pre-wrap;
+}
+@media (pointer: coarse) {
+  .event-tool :is(button, summary, label:has(input[type="checkbox"])) {
+    min-height: 44px;
+  }
+}

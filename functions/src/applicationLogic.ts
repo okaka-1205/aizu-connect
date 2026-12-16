@@ -201,6 +201,7 @@ export type EventPlanInput = {
   bringItems: string;
   cancellationPolicy: string;
   cancellationDeadlineMillis?: number;
+  applicationDeadlineMillis?: number;
   weatherPolicy: string;
   accessibility: string;
   contactMethod: string;
@@ -222,6 +223,7 @@ export type EventPlanInput = {
 };
 
 export type ValidatedApplicationAnswer = {
+  containsSensitiveInfo?: boolean;
   questionId: string;
   label: string;
   value: string | boolean;
@@ -288,7 +290,11 @@ export const normalizeApplicationAnswers = (
     }
     const rawValue = answerById.get(questionId);
     const value =
-      typeof rawValue === "string" ? rawValue.trim() : rawValue === true;
+      typeof rawValue === "string" ? rawValue.trim() : rawValue ?? "";
+    if (typeof value !== "string" && typeof value !== "boolean") return null;
+    if (type === "checkbox" ?
+      value !== "" && typeof value !== "boolean" :
+      typeof value !== "string") return null;
     const missingRequired =
       question.required === true &&
       (type === "checkbox" ? value !== true : value === "");
@@ -297,7 +303,11 @@ export const normalizeApplicationAnswers = (
       value !== "" &&
       (!Array.isArray(question.options) || !question.options.includes(value));
     if (missingRequired || invalidSelect) return null;
-    normalized.push({questionId, label, value});
+    normalized.push({
+      questionId, label, value,
+      ...(question.containsSensitiveInfo === true ?
+        {containsSensitiveInfo: true} : {}),
+    });
   }
   return normalized;
 };
@@ -328,6 +338,7 @@ const validImageUrl = (value: unknown) => {
 export const normalizeEventPlanInput = (
   value: unknown,
   nowMillis: number,
+  retainedDeadlines: {application?:number;cancellation?:number} = {},
 ): EventPlanInput | null => {
   if (!value || typeof value !== "object") return null;
   const data = value as Record<string, unknown>;
@@ -345,6 +356,7 @@ export const normalizeEventPlanInput = (
   const questions = Array.isArray(data.applicationQuestions) ?
     data.applicationQuestions :
     [];
+  const applicationDeadlineMillis = data.applicationDeadlineMillis ?? undefined;
   const cancellationDeadlineMillis =
     typeof data.cancellationDeadlineMillis === "number" ?
       data.cancellationDeadlineMillis :
@@ -380,9 +392,16 @@ export const normalizeEventPlanInput = (
     !validText(data.accessInfo, 0, 300) ||
     !validText(data.bringItems, 1, 300) ||
     !validText(data.cancellationPolicy, 1, 500) ||
+    (applicationDeadlineMillis !== undefined &&
+      (typeof applicationDeadlineMillis !== "number" ||
+        !Number.isFinite(applicationDeadlineMillis) ||
+        (applicationDeadlineMillis <= nowMillis &&
+          applicationDeadlineMillis !== retainedDeadlines.application) ||
+        applicationDeadlineMillis >= data.startAtMillis)) ||
     (cancellationDeadlineMillis !== undefined &&
       (!Number.isFinite(cancellationDeadlineMillis) ||
-        cancellationDeadlineMillis <= nowMillis ||
+        (cancellationDeadlineMillis <= nowMillis &&
+          cancellationDeadlineMillis !== retainedDeadlines.cancellation) ||
         cancellationDeadlineMillis >= Number(data.startAtMillis))) ||
     !validText(data.weatherPolicy, 1, 500) ||
     !validText(data.accessibility, 1, 500) ||
@@ -455,6 +474,8 @@ export const normalizeEventPlanInput = (
     accessInfo: String(data.accessInfo).trim(),
     bringItems: String(data.bringItems).trim(),
     cancellationPolicy: String(data.cancellationPolicy).trim(),
+    ...(applicationDeadlineMillis === undefined ?
+      {} : {applicationDeadlineMillis}),
     ...(cancellationDeadlineMillis === undefined ?
       {} :
       {
@@ -603,7 +624,9 @@ export const reminderNotificationPath = (
   eventId: string,
   studentId: string,
   bucket: ReminderBucket,
-): string => `notifications/reminder_${eventId}_${studentId}_${bucket}`;
+  scheduleRevision = 0,
+): string => `notifications/reminder_${eventId}_${studentId}_${bucket}` +
+  (scheduleRevision > 0 ? `_r${scheduleRevision}` : "");
 
 export const shouldNotifyPublishedEventStudent = (
   studentId: string,
@@ -615,7 +638,9 @@ export const isApplicationWindowOpen = (
   eventStatus: string,
   startAtMillis: number,
   nowMillis: number,
+  deadlineMillis = startAtMillis,
 ): boolean =>
   eventStatus === "published" &&
   Number.isFinite(startAtMillis) &&
-  startAtMillis > nowMillis;
+  Number.isFinite(deadlineMillis) &&
+  Math.min(startAtMillis, deadlineMillis) > nowMillis;

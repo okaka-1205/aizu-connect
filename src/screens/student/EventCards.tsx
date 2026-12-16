@@ -1,3 +1,4 @@
+import {applicationClosed,applicationDeadlineLabel} from "../../lib/applicationForms";
 import {
   CalendarDays,
   ChevronRight,
@@ -45,6 +46,7 @@ export function EventCard({
           <h3>{event.title}</h3>
           <p>{event.summary}</p>
           <div className="event-meta">
+            <span>{applicationClosed(event) ? "受付終了" : "申込締切"}　{applicationDeadlineLabel(event)}</span>
             <span>
               <CalendarDays size={14} /> {event.startAtLabel}
               {event.endAtLabel ? ` - ${event.endAtLabel}` : ""}
@@ -82,7 +84,9 @@ export function EventCard({
             <span className={applied ? "applied-label" : "capacity-label"}>
               {applied
                 ? "申請済み"
-                : `残り ${Math.max(Number(event.capacity ?? 0) - Number(event.applicantCount ?? 0), 0)}名`}
+                : applicationClosed(event)
+                  ? "受付終了"
+                  : `残り ${Math.max(Number(event.capacity ?? 0) - Number(event.applicantCount ?? 0), 0)}名`}
             </span>
           </div>
           <span className="event-detail-link" aria-hidden="true">
@@ -134,6 +138,7 @@ export function FeaturedEvent({
           <p>
             <MapPin size={14} /> {event.location} · {event.startAtLabel}
           </p>
+          <p>{applicationClosed(event) ? "受付終了" : "申込締切"}　{applicationDeadlineLabel(event)}</p>
           <div className="featured-action">
             <span className="featured-detail-link" aria-hidden="true">
               詳細を見る <ChevronRight size={15} />

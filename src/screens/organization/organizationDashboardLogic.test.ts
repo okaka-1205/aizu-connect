@@ -8,6 +8,7 @@ import type {
 import {
   countUnreadChats,
   downloadParticipantReport,
+  participantReport,
   filterOrganizationApplications,
   filterOrganizationEvents,
   summarizeApplicants,
@@ -17,6 +18,31 @@ describe("organization dashboard logic", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("counts all 51 rows and exports only the non-private answers by default", () => {
+    const event={title:"集計",startAtLabel:"日時",capacity:60,applicantCount:51,
+      applicationQuestions:[
+        {id:"route",label:"送迎",type:"select",options:["希望する","希望しない"]},
+        {id:"private",label:"配慮に関する質問",type:"text",containsSensitiveInfo:true},
+      ],
+    } as AizuEvent;
+    const rows=Array.from({length:51},(_,n)=>({
+      id:String(n),studentName:`参加者 ${n}`,
+      status:n<10?"confirmed":"pending",
+      answers:[
+        {questionId:"route",label:"送迎",value:n<30?"希望する":n<50?"希望しない":""},
+        {questionId:"private",label:"配慮に関する質問",value:"非公開の回答"},
+      ],
+      emergencyContact:"連絡先",
+    })) as EventApplication[];
+    const all=participantReport(event,rows);
+    expect(all.rows).toHaveLength(51);
+    expect(all.summary[0]?.counts).toEqual([["希望する",30],["希望しない",20]]);
+    expect(all.summary[0]?.unanswered).toBe(1);
+    expect(all.headers).not.toContain("配慮に関する質問");
+    expect(all.rows.flat()).not.toContain("連絡先");
+    expect(participantReport(event,rows.filter(row=>row.status==="confirmed")).rows).toHaveLength(10);
   });
 
   it("exports participant input as text in the actual CSV download", async () => {
@@ -45,6 +71,7 @@ describe("organization dashboard logic", () => {
           organizerNote: "-note",
         } as EventApplication,
       ],
+      true,
     );
     const csv = await exported!.text();
     for (const value of [

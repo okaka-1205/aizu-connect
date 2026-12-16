@@ -75,6 +75,7 @@ export const processApplicationUpdate = async (
       transaction.create(notificationRef, {
         recipientId: current.studentId,
         type: "application_updated",
+        applicationStatus: current.status,
         title: "参加申請が更新されました",
         body: applicationStatusMessage(current.status),
         targetType: "application",

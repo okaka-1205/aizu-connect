@@ -1962,6 +1962,31 @@ describe("saved searches and operational records", () => {
     );
   });
 
+  it("keeps drafts, private contact and push documents behind their intended access", async () => {
+    const {student, organization, admin} = contexts();
+    const eventId = "event-published";
+    const revision = `eventRevisions/${eventId}`;
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await db.doc(revision).set({createdBy:"org-1",title:"変更案"});
+      await db.doc(`events/${eventId}/contactInquiries/student-1`).set({studentId:"student-1"});
+      await db.doc(`events/${eventId}/polls/private`).set({title:"対象者限定"});
+      await db.doc("pushDevices/fixture").set({uid:"student-1"});
+    });
+    await assertSucceeds(organization.firestore().doc(revision).get());
+    await assertSucceeds(admin.firestore().doc(revision).get());
+    await assertFails(student.firestore().doc(revision).get());
+    await assertFails(organization.firestore().doc(revision).update({title:"変更"}));
+    for(const path of [
+      `events/${eventId}/contactInquiries/student-1`,
+      `events/${eventId}/polls/private`,
+      "pushDevices/fixture",
+    ]){
+      await assertFails(student.firestore().doc(path).get());
+      await assertFails(organization.firestore().doc(path).get());
+    }
+  });
+
   it("scopes favorites and user blocks to their owner", async () => {
     const { student, otherStudent } = contexts();
     await assertSucceeds(

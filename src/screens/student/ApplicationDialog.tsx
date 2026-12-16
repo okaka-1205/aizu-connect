@@ -10,6 +10,8 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
+import { answerLabel, applicationClosed, applicationDeadlineLabel, isSimpleApplication } from "../../lib/applicationForms";
+import "../../styles/application-forms.css";
 import { createPortal } from "react-dom";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Field } from "../../components/Field";
@@ -18,6 +20,7 @@ import type {
   AizuEvent,
   ApplicationAnswer,
   ApplicationDetails,
+  EventApplication,
 } from "../../types/domain";
 
 export function ApplicationDialog({
@@ -25,27 +28,48 @@ export function ApplicationDialog({
   isSubmitting,
   onClose,
   onSubmit,
+  editing,
+  error,
 }: {
   event: AizuEvent;
   isSubmitting: boolean;
+  editing?: EventApplication;
+  error: string;
   onClose: () => void;
   onSubmit: (details: ApplicationDetails) => void;
 }) {
   const [applicationStep, setApplicationStep] = useState<1 | 2 | 3>(1);
-  const [participantMessage, setParticipantMessage] = useState("");
-  const [accessibilityNeeds, setAccessibilityNeeds] = useState("");
-  const [emergencyContact, setEmergencyContact] = useState("");
+  const [participantMessage, setParticipantMessage] = useState(editing?.participantMessage ?? "");
+  const [accessibilityNeeds, setAccessibilityNeeds] = useState(editing?.accessibilityNeeds ?? "");
+  const [emergencyContact, setEmergencyContact] = useState(editing?.emergencyContact ?? "");
   const [consentAccepted, setConsentAccepted] = useState(false);
   const [sensitiveInfoConsent, setSensitiveInfoConsent] = useState(false);
   const [customAnswers, setCustomAnswers] = useState<
     Record<string, string | boolean>
-  >({});
+  >(()=>Object.fromEntries((editing?.answers ?? []).map(answer=>[answer.questionId,answer.value])));
+  const [reviewedRevision,setReviewedRevision] = useState(event.revision ?? 0);
+  const simple = isSimpleApplication(event);
+  const closed = applicationClosed(event);
+  const changed = reviewedRevision !== (event.revision ?? 0);
+  const reviewChanges = ()=>{
+    setConsentAccepted(false);
+    setSensitiveInfoConsent(false);
+    setEmergencyContactAuthorityConfirmed(false);
+    setCustomAnswers(answers=>Object.fromEntries((event.applicationQuestions ?? []).map(q=>{
+      const value=answers[q.id];
+      const valid = q.type === "select" ? q.options?.includes(String(value)) :
+        q.type === "checkbox" ? typeof value === "boolean" : typeof value === "string";
+      return [q.id,valid ? value ?? "" : ""];
+    })));
+    setReviewedRevision(event.revision ?? 0);
+    setApplicationStep(1);
+  };
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [
     emergencyContactAuthorityConfirmed,
     setEmergencyContactAuthorityConfirmed,
   ] = useState(false);
-  const isWaitlist =
+  const isWaitlist = editing ? editing.status === "waitlisted" :
     Number(event.applicantCount ?? 0) >= Number(event.capacity ?? 0);
   const hasSensitiveQuestionAnswer = (event.applicationQuestions ?? []).some(
     (question) => {
@@ -67,7 +91,8 @@ export function ApplicationDialog({
     ),
   );
   const requestClose = () => {
-    if (hasEnteredDetails && !isSubmitting) {
+    if (isSubmitting) return;
+    if (hasEnteredDetails) {
       setConfirmDiscard(true);
       return;
     }
@@ -82,6 +107,7 @@ export function ApplicationDialog({
       ) ?? null,
   );
   const moveToStep = (step: 1 | 2 | 3) => {
+    if (step > applicationStep + 1 || isSubmitting) return;
     if (step > applicationStep) {
       const section = dialogRef.current?.querySelector<HTMLElement>(
         `[data-application-step="${applicationStep}"]`,
@@ -99,6 +125,39 @@ export function ApplicationDialog({
     dialogRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  const contactFields = (<>
+            <Field label="配慮してほしいこと（任意）">
+              <textarea
+                maxLength={500}
+                value={accessibilityNeeds}
+                placeholder="移動、聴覚、食事など必要な配慮"
+                onChange={(changeEvent) =>
+                  setAccessibilityNeeds(changeEvent.target.value)
+                }
+              />
+            </Field>
+            <Field label="緊急時の連絡先（任意・主催者のみ閲覧）">
+              <input
+                maxLength={200}
+                value={emergencyContact}
+                placeholder="電話番号または連絡方法"
+                onChange={(changeEvent) =>
+                  setEmergencyContact(changeEvent.target.value)
+                }
+              />
+            </Field>
+</>);
+  const messageField = (            <Field label="主催者へのメッセージ（任意）">
+              <textarea
+                maxLength={500}
+                value={participantMessage}
+                placeholder="参加したい理由や事前に伝えたいこと"
+                onChange={(changeEvent) =>
+                  setParticipantMessage(changeEvent.target.value)
+                }
+              />
+            </Field>
+);
   return createPortal(
     <>
       <div
@@ -117,7 +176,8 @@ export function ApplicationDialog({
           onClick={(clickEvent) => clickEvent.stopPropagation()}
           onSubmit={(submitEvent) => {
             submitEvent.preventDefault();
-            if (applicationStep !== 3) {
+            if (closed || changed || isSubmitting) return;
+            if (!simple && applicationStep !== 3) {
               moveToStep((applicationStep + 1) as 2 | 3);
               return;
             }
@@ -147,7 +207,7 @@ export function ApplicationDialog({
           <div className="report-dialog-head application-dialog-head">
             <div>
               <h2 id="application-dialog-title">
-                {isWaitlist ? "キャンセル待ちに登録" : "参加申請"}
+                {editing ? "回答の確認・訂正" : isWaitlist ? "キャンセル待ちに登録" : "参加申請"}
               </h2>
             </div>
             <button
@@ -162,7 +222,8 @@ export function ApplicationDialog({
             </button>
           </div>
 
-          <nav className="application-progress" aria-label="参加申請の手順">
+          {changed && <div role="alert" className="application-policy">募集内容が変更されました。最新の設問と回答をご確認ください。<button type="button" onClick={reviewChanges}>最新の募集を確認する</button></div>}
+          {!simple && <nav className="application-progress" aria-label="参加申請の手順">
             {([1, 2, 3] as const).map((step) => (
               <button
                 key={step}
@@ -181,9 +242,9 @@ export function ApplicationDialog({
                 {step === 1 ? "内容" : step === 2 ? "回答" : "確認"}
               </button>
             ))}
-          </nav>
+          </nav>}
 
-          <section data-application-step="1" hidden={applicationStep !== 1}>
+          <section data-application-step="1" hidden={!simple && applicationStep !== 1}>
             <div className="application-event-summary">
               <strong>{event.title}</strong>
               <span>
@@ -197,12 +258,14 @@ export function ApplicationDialog({
               </span>
               <span>
                 <UsersRound size={14} />
-                {isWaitlist
+                {editing ? "回答の訂正で参加状態や待機順は変わりません。" : isWaitlist
                   ? "現在満員です。空きが出た場合に通知します。"
                   : `残り${Math.max(event.capacity - event.applicantCount, 0)}名`}
               </span>
             </div>
             <div className="application-policy">
+              <strong>申込・訂正締切　{applicationDeadlineLabel(event)}</strong>
+              <p>締切後も申込と繰り上げは有効です。辞退はキャンセル期限まで受け付けます。</p>
               <strong>キャンセルについて</strong>
               <p>
                 {event.cancellationPolicy ||
@@ -226,7 +289,7 @@ export function ApplicationDialog({
                   提供時期：{event.startAtLabel}
                   {event.endAtLabel ? ` - ${event.endAtLabel}` : ""}
                 </p>
-                <p>申込期限：イベント開始前まで（満員時はキャンセル待ち）</p>
+                <p>申込期限：{applicationDeadlineLabel(event)}（満員時はキャンセル待ち）</p>
                 <p>
                   キャンセル・返金条件：
                   {event.cancellationPolicy || "主催者へご確認ください。"}
@@ -236,19 +299,10 @@ export function ApplicationDialog({
                 </p>
               </div>
             )}
-            <Field label="主催者へのメッセージ（任意）">
-              <textarea
-                maxLength={500}
-                value={participantMessage}
-                placeholder="参加したい理由や事前に伝えたいこと"
-                onChange={(changeEvent) =>
-                  setParticipantMessage(changeEvent.target.value)
-                }
-              />
-            </Field>
+            {!simple && messageField}
           </section>
 
-          <section data-application-step="2" hidden={applicationStep !== 2}>
+          <section data-application-step="2" hidden={!simple && applicationStep !== 2}>
             {(event.applicationQuestions ?? []).map((question) => (
               <Field key={question.id} label={question.label}>
                 {question.type === "textarea" ? (
@@ -309,30 +363,16 @@ export function ApplicationDialog({
                 )}
               </Field>
             ))}
-            <Field label="配慮してほしいこと（任意）">
-              <textarea
-                maxLength={500}
-                value={accessibilityNeeds}
-                placeholder="移動、聴覚、食事など必要な配慮"
-                onChange={(changeEvent) =>
-                  setAccessibilityNeeds(changeEvent.target.value)
-                }
-              />
-            </Field>
-            <Field label="緊急時の連絡先（任意・主催者のみ閲覧）">
-              <input
-                maxLength={200}
-                value={emergencyContact}
-                placeholder="電話番号または連絡方法"
-                onChange={(changeEvent) =>
-                  setEmergencyContact(changeEvent.target.value)
-                }
-              />
-            </Field>
+            {simple ? <details className="application-optional" open={editing ? true : undefined}>
+            <summary>メッセージ・配慮事項・緊急連絡先（任意）</summary>
+            {messageField}
+              {contactFields}
+            </details> : <>              {contactFields}
+</>}
           </section>
 
-          <section data-application-step="3" hidden={applicationStep !== 3}>
-            <div className="application-review-summary">
+          <section data-application-step="3" hidden={!simple && applicationStep !== 3}>
+            {!simple && <div className="application-review-summary">
               <strong>送信前の確認</strong>
               <span>イベント：{event.title}</span>
               <span>
@@ -340,7 +380,8 @@ export function ApplicationDialog({
               </span>
               <span>配慮事項：{accessibilityNeeds.trim() || "なし"}</span>
               <span>緊急連絡先：{emergencyContact.trim() || "なし"}</span>
-            </div>
+              {(event.applicationQuestions ?? []).map(question=><span key={question.id}>{question.label}：{answerLabel(customAnswers[question.id])}</span>)}
+            </div>}
             {requiresSensitiveInfoConsent && (
               <label className="application-consent">
                 <input
@@ -391,6 +432,8 @@ export function ApplicationDialog({
             </label>
           </section>
 
+          {closed && <p className="form-hint-error" role="status">申込・訂正の受付を終了しました。</p>}
+          {error && <p className="form-hint-error" role="alert">{error}</p>}
           <div className="report-dialog-actions application-dialog-actions">
             {applicationStep === 1 ? (
               <button
@@ -410,7 +453,7 @@ export function ApplicationDialog({
                 戻る
               </button>
             )}
-            {applicationStep < 3 ? (
+            {!simple && applicationStep < 3 ? (
               <button
                 className="primary-action"
                 type="button"
@@ -424,7 +467,7 @@ export function ApplicationDialog({
                 className="primary-action"
                 type="submit"
                 disabled={
-                  isSubmitting ||
+                  isSubmitting || closed || changed ||
                   !consentAccepted ||
                   Boolean(
                     requiresSensitiveInfoConsent && !sensitiveInfoConsent,
@@ -442,7 +485,7 @@ export function ApplicationDialog({
                 ) : (
                   <Check size={16} />
                 )}
-                {isWaitlist ? "キャンセル待ちに登録" : "参加申請を送信"}
+                {editing ? "訂正を保存" : isWaitlist ? "キャンセル待ちに登録" : "参加申請を送信"}
               </button>
             )}
           </div>

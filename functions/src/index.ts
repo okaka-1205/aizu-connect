@@ -15,6 +15,8 @@ import {db} from "./lib/firebaseAdmin";
 import {hasRequiredCommerceDisclosure} from "./lib/eventValidation";
 import {requiredDocumentId} from "./lib/callableValidation";
 import {deletionLockRef, isLiveResource} from "./services/resourceLifecycle";
+import {hasStaffRole} from "./services/eventStaff";
+import {readWaitingApplications} from "./services/applicationCapacity";
 
 export {healthCheck} from "./http/healthCheck";
 export {reportClientError} from "./callables/reportClientError";
@@ -77,6 +79,15 @@ export const markAllNotificationsRead = onCall(
 
 export {adminManageResource} from "./callables/adminManageResource";
 export {sendChatAttachment} from "./callables/sendChatAttachment";
+export {eventContact, deliverEventNotice} from "./callables/eventContacts";
+export {eventQuestionnaires} from "./callables/eventQuestionnaires";
+export {configureWebPush, dispatchWebPush} from "./callables/pushNotifications";
+export {
+  syncApprovedEventChange,
+  respondToEventChange,
+} from "./callables/eventChanges";
+export {getApplicationReceipt} from "./callables/applicationReceipt";
+export {manageEventSeries} from "./callables/eventSeries";
 export const saveEventPlan = onCall(
   {enforceAppCheck: enforceCallableAppCheck},
   async (request) => {
@@ -90,10 +101,6 @@ export const saveEventPlan = onCall(
       !["create", "update"].includes(mode)
     ) {
       throw new HttpsError("invalid-argument", "Event request is invalid.");
-    }
-    const plan = normalizeEventPlanInput(request.data?.event, Date.now());
-    if (!plan) {
-      throw new HttpsError("invalid-argument", "Event details are invalid.");
     }
     const userSnapshot = await db.doc(`users/${userId}`).get();
     const userData = userSnapshot.data();
@@ -160,16 +167,30 @@ export const saveEventPlan = onCall(
       if (mode === "create" && eventSnapshot.exists) {
         throw new HttpsError("already-exists", "Event already exists.");
       }
+      const previous = eventSnapshot.data();
+      const owner = previous?.createdBy ?? userId;
       if (
         mode === "update" &&
         (!eventSnapshot.exists ||
-          eventSnapshot.data()?.createdBy !== userId ||
-          !isEventPlanEditableStatus(eventSnapshot.data()?.status))
+          (owner !== userId &&
+            !(await hasStaffRole(transaction, eventId, userId, "deputy"))) ||
+          !isEventPlanEditableStatus(previous?.status))
       ) {
         throw new HttpsError(
           "failed-precondition",
           "このイベントは現在編集できません。",
         );
+      }
+      const revisionSource = previous?.status==="published" ?
+        (await transaction.get(db.doc(`eventRevisions/${eventId}`))).data() :
+        undefined;
+      const retained = revisionSource ?? previous;
+      const plan = normalizeEventPlanInput(request.data?.event, Date.now(), {
+        application: retained?.applicationDeadline?.toMillis(),
+        cancellation: retained?.cancellationDeadline?.toMillis(),
+      });
+      if (!plan) {
+        throw new HttpsError("invalid-argument", "Event details are invalid.");
       }
       const startAt = Timestamp.fromMillis(plan.startAtMillis);
       const endAt = Timestamp.fromMillis(plan.endAtMillis);
@@ -177,18 +198,10 @@ export const saveEventPlan = onCall(
         ...plan,
         startAt,
         endAt,
-        cancellationDeadline:
-          plan.cancellationDeadlineMillis === undefined ?
-            Timestamp.fromMillis(
-              Math.max(
-                plan.startAtMillis - 24 * 60 * 60 * 1000,
-                Math.min(
-                  plan.startAtMillis - 60_000,
-                  Date.now() + 60 * 60 * 1000,
-                ),
-              ),
-            ) :
-            Timestamp.fromMillis(plan.cancellationDeadlineMillis),
+        cancellationDeadline: plan.cancellationDeadlineMillis === undefined ?
+          null : Timestamp.fromMillis(plan.cancellationDeadlineMillis),
+        applicationDeadline: plan.applicationDeadlineMillis === undefined ?
+          null : Timestamp.fromMillis(plan.applicationDeadlineMillis),
         startAtLabel: new Intl.DateTimeFormat("ja-JP", {
           timeZone: "Asia/Tokyo",
           year: "numeric",
@@ -203,9 +216,10 @@ export const saveEventPlan = onCall(
           hour: "numeric",
           minute: "2-digit",
         }).format(endAt.toDate()),
-        organizationName,
-        organizationId: userId,
-        organizationVerified: userData?.role === "organization",
+        organizationName: previous?.organizationName ?? organizationName,
+        organizationId: owner,
+        organizationVerified: previous?.organizationVerified ??
+          (userData?.role === "organization"),
         status: "pending_review",
         imageUrl: plan.imageUrl,
         tags: [
@@ -213,12 +227,13 @@ export const saveEventPlan = onCall(
           "学生歓迎",
           ...(plan.beginnerLevel === "初参加歓迎" ? ["初心者歓迎"] : []),
         ],
-        createdBy: userId,
+        createdBy: owner,
         updatedAt: FieldValue.serverTimestamp(),
       };
       delete (eventData as Record<string, unknown>).startAtMillis;
       delete (eventData as Record<string, unknown>).endAtMillis;
       delete (eventData as Record<string, unknown>).cancellationDeadlineMillis;
+      delete (eventData as Record<string, unknown>).applicationDeadlineMillis;
       if (mode === "create") {
         transaction.create(eventRef, {
           ...eventData,
@@ -226,6 +241,11 @@ export const saveEventPlan = onCall(
           popularityScore: 0,
           waitlistNextSequence: 1,
           createdAt: FieldValue.serverTimestamp(),
+        });
+      } else if (previous?.status==="published") {
+        transaction.set(db.doc(`eventRevisions/${eventId}`), {
+          ...eventData, createdAt: FieldValue.serverTimestamp(),
+          baseRevision: previous.revision??0,
         });
       } else {
         transaction.update(eventRef, {
@@ -308,6 +328,9 @@ export const submitApplication = onCall(
       );
     }
 
+    const editing = request.data?.editVersion !== undefined;
+    const requestId = request.data?.requestId === undefined ?
+      "" : requiredDocumentId(request.data.requestId);
     const applicationId = `${eventId}_${userId}`;
     const applicationRef = db.doc(`eventApplications/${applicationId}`);
     const eventRef = db.doc(`events/${eventId}`);
@@ -346,11 +369,24 @@ export const submitApplication = onCall(
       if (!eventSnapshot.exists) {
         throw new HttpsError("failed-precondition", "Event is not available.");
       }
-      if (applicationSnapshot.exists) {
+      const previous = applicationSnapshot.data();
+      if (!editing && applicationSnapshot.exists) {
         throw new HttpsError("already-exists", "Already applied.");
       }
-
+      if (editing) {
+        if (!previous || previous.studentId !== userId ||
+          previous.eventId !== eventId ||
+          !["pending", "waitlisted", "confirmed"].includes(previous.status)) {
+          throw new HttpsError("permission-denied", "訂正できません。");
+        }
+        if ((previous.answerVersion ?? 0) !== request.data.editVersion) {
+          throw new HttpsError("aborted", "申込内容が更新されました。");
+        }
+      }
       const eventData = eventSnapshot.data() ?? {};
+      if ((eventData.revision ?? 0) !== (request.data.eventRevision ?? 0)) {
+        throw new HttpsError("failed-precondition", "募集内容が更新されました。");
+      }
       if (!hasRequiredCommerceDisclosure(eventData)) {
         throw new HttpsError(
           "failed-precondition",
@@ -366,6 +402,7 @@ export const submitApplication = onCall(
           String(eventData.status ?? ""),
           startAtMillis,
           Date.now(),
+          eventData.applicationDeadline?.toMillis() ?? startAtMillis,
         )
       ) {
         throw new HttpsError(
@@ -415,7 +452,9 @@ export const submitApplication = onCall(
       }
       const currentCount = Number(eventData.applicantCount ?? 0);
       const capacity = Number(eventData.capacity ?? 0);
-      if (capacity > 0 && currentCount >= capacity) {
+      if (!editing && capacity > 0 &&
+        (currentCount >= capacity ||
+          (await readWaitingApplications(transaction, eventId, 1)).length)) {
         applicationStatus = "waitlisted";
         waitlistSequence = Math.max(
           1,
@@ -437,6 +476,50 @@ export const submitApplication = onCall(
         );
       }
 
+      const nextVersion = Number(previous?.answerVersion ?? 0) + 1;
+      const logRef = editing ?
+        db.doc(`thirdPartyProvisionLogs/${applicationId}_edit_${nextVersion}`) :
+        provisionLogRef;
+      transaction.create(logRef, {
+        applicationId,
+        userId,
+        userDisplayName: userSnapshot.data()?.displayName ?? "学生",
+        recipientId: organizationId,
+        recipientName: eventData.organizationName,
+        eventId,
+        legalBasis: "本人同意",
+        consentAccepted: true,
+        sensitiveInfoConsent,
+        emergencyContactAuthorityConfirmed,
+        dataCategories: [
+          "表示名",
+          ...(userSnapshot.data()?.profileImageUrl ? ["プロフィール画像"] : []),
+          "参加申請情報",
+          ...(accessibilityNeeds ? ["必要な配慮"] : []),
+          ...(hasSensitiveAnswers ? ["要配慮個人情報を含む申込回答"] : []),
+          ...(emergencyContact ? ["緊急連絡先"] : []),
+        ],
+        providedAt: FieldValue.serverTimestamp(),
+        expiresAt: thirdPartyRecordExpiry(),
+      });
+      const details = {
+        participantMessage,
+        accessibilityNeeds,
+        emergencyContact,
+        consentAccepted,
+        sensitiveInfoConsent,
+        emergencyContactAuthorityConfirmed,
+        answers: validatedAnswers,
+        answerVersion: nextVersion,
+        lastAnswerRequest: requestId,
+      };
+      if (editing) {
+        transaction.update(applicationRef, {
+          ...details,
+          answersUpdatedAt: FieldValue.serverTimestamp(),
+        });
+        return;
+      }
       transaction.create(applicationRef, {
         id: applicationId,
         eventId,
@@ -453,13 +536,9 @@ export const submitApplication = onCall(
         eventEndAt: eventData.endAt ?? eventData.startAt,
         status: applicationStatus,
         capacityHeld: applicationStatus === "pending",
-        participantMessage,
-        accessibilityNeeds,
-        emergencyContact,
-        consentAccepted,
-        sensitiveInfoConsent,
-        emergencyContactAuthorityConfirmed,
-        answers: validatedAnswers,
+        ...details,
+        eventRevision: eventData.revision ?? 0,
+        submittedEventRevision: eventData.revision ?? 0,
         ...(applicationStatus === "waitlisted" ?
           {
             waitlistPosition,
@@ -519,31 +598,10 @@ export const submitApplication = onCall(
         displayName: eventData.organizationName,
         joinedAt: FieldValue.serverTimestamp(),
       });
-      transaction.create(provisionLogRef, {
-        applicationId,
-        userId,
-        userDisplayName: userSnapshot.data()?.displayName ?? "学生",
-        recipientId: organizationId,
-        recipientName: eventData.organizationName,
-        eventId,
-        legalBasis: "本人同意",
-        consentAccepted: true,
-        sensitiveInfoConsent,
-        emergencyContactAuthorityConfirmed,
-        dataCategories: [
-          "表示名",
-          ...(userSnapshot.data()?.profileImageUrl ? ["プロフィール画像"] : []),
-          "参加申請情報",
-          ...(accessibilityNeeds ? ["必要な配慮"] : []),
-          ...(hasSensitiveAnswers ? ["要配慮個人情報を含む申込回答"] : []),
-          ...(emergencyContact ? ["緊急連絡先"] : []),
-        ],
-        providedAt: FieldValue.serverTimestamp(),
-        expiresAt: thirdPartyRecordExpiry(),
-      });
     });
 
-    return {applicationId, status: applicationStatus, waitlistPosition};
+    return editing ? {applicationId, status: "updated"} :
+      {applicationId, status: applicationStatus, waitlistPosition};
   },
 );
 
@@ -914,3 +972,9 @@ export {
   purgeExpiredLegalRecords,
   sendEventReminders,
 } from "./scheduled/maintenance";
+
+export {
+  getStaffRoster,
+  manageEventStaff,
+  updateEventParticipants,
+} from "./callables/eventStaff";

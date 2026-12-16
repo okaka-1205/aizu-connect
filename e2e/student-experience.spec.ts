@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { installEngagementFailures } from "./engagementTestHelpers";
 
 test.use({ viewport: { width: 390, height: 844 } });
 
@@ -20,6 +21,7 @@ async function openScreen(page: Page, screen: string) {
 test("activity separates upcoming, past applications, and certificates without losing drafts", async ({
   page,
 }) => {
+  await installEngagementFailures(page, { mockOwnSurveyRead: true });
   await openScreen(page, "activity");
   const views = page.getByRole("navigation", {
     name: "参加履歴の表示切り替え",
