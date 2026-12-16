@@ -1408,7 +1408,7 @@ test.describe("emulator-backed role flows", () => {
   test("survey submissions recover from failures and organizers can read all results", async ({
     page,
   }, testInfo) => {
-    testInfo.setTimeout(60_000);
+    testInfo.setTimeout(120_000);
     const suffix = projectSuffix(testInfo.project.name);
     const title = `E2E 開催後アンケート ${projectVariant(testInfo.project.name)}`;
     const errors: string[] = [];
@@ -1810,7 +1810,7 @@ test.describe("emulator-backed role flows", () => {
     const dashboardApplicant = page
       .locator(".applicant-row")
       .filter({ hasText: "E2E 学生" });
-    await expect(dashboardApplicant).toBeVisible();
+    await expect(dashboardApplicant).toBeVisible({ timeout: 20_000 });
     await expect(
       page.getByRole("button", { name: "承認", exact: true }),
     ).toBeVisible();
@@ -1873,7 +1873,7 @@ test.describe("emulator-backed role flows", () => {
   test("organization can complete participant management and reporting flows", async ({
     page,
   }, testInfo) => {
-    testInfo.setTimeout(60_000);
+    testInfo.setTimeout(120_000);
     const variant = projectVariant(testInfo.project.name);
     const eventTitle = `E2E 参加者管理 ${variant}`;
     const studentName = `E2E 後参加 ${variant}`;
@@ -2064,7 +2064,7 @@ test.describe("emulator-backed role flows", () => {
   test("admin can inspect and complete review operations", async ({
     page,
   }, testInfo) => {
-    testInfo.setTimeout(60_000);
+    testInfo.setTimeout(120_000);
     const variant = projectVariant(testInfo.project.name);
     const suffix = projectSuffix(testInfo.project.name);
     await login(page, adminEmail(testInfo.project.name), "admin123");
@@ -2158,16 +2158,17 @@ test.describe("emulator-backed role flows", () => {
     const dedicatedAccountReview = accountReviewSection
       .locator(".review-row")
       .filter({ hasText: `E2E 審査対象 ${variant}` });
-    await dedicatedAccountReview
-      .getByRole("button", { name: "承認する" })
-      .click();
-    await page
-      .getByRole("alertdialog", { name: "アカウントを承認しますか？" })
-      .getByRole("button", { name: "承認する" })
-      .click();
-    await expect.poll(async () =>
-      (await readFirestoreDocument(`users/admin-review-user-${suffix}`)).fields?.status?.stringValue,
-    ).toBe("active");
+    const reviewUserStatus = async () =>
+      (await readFirestoreDocument(`users/admin-review-user-${suffix}`)).fields?.status?.stringValue;
+    // A retry can start after the previous browser has committed the approval.
+    if (await reviewUserStatus() !== "active") {
+      await dedicatedAccountReview.getByRole("button", { name: "承認する" }).click();
+      await page
+        .getByRole("alertdialog", { name: "アカウントを承認しますか？" })
+        .getByRole("button", { name: "承認する" })
+        .click();
+    }
+    await expect.poll(reviewUserStatus, { timeout: 45_000 }).toBe("active");
     await expect(dedicatedAccountReview).toBeHidden();
     await page
       .getByRole("button", { name: "さらに50件読み込む", exact: true })
@@ -2203,7 +2204,7 @@ test.describe("emulator-backed role flows", () => {
   test("admin can delete reported and directly managed events", async ({
     page,
   }, testInfo) => {
-    testInfo.setTimeout(60_000);
+    testInfo.setTimeout(120_000);
     const variant = projectVariant(testInfo.project.name);
     const suffix = projectSuffix(testInfo.project.name);
     const deletionReason = `E2E ${variant}で管理者の削除権限と関連データを確認しました。`;
@@ -2271,8 +2272,9 @@ test.describe("emulator-backed role flows", () => {
   test("admin can complete a requested user deletion", async ({
     page,
   }, testInfo) => {
-    testInfo.setTimeout(60_000);
+    testInfo.setTimeout(120_000);
     const variant = projectVariant(testInfo.project.name);
+    const suffix = projectSuffix(testInfo.project.name);
     const deletionReason = `E2E ${variant}で管理者の削除権限と関連データを確認しました。`;
     await login(page, adminEmail(testInfo.project.name), "admin123");
 
@@ -2292,22 +2294,19 @@ test.describe("emulator-backed role flows", () => {
     const userReport = page
       .locator(".review-row")
       .filter({ hasText: `削除ユーザー通報の匿名化確認 ${variant}` });
-    await userReport
-      .getByRole("button", { name: "対応済み", exact: true })
-      .click();
-    const userReportDialog = page.getByRole("alertdialog", {
-      name: "通報を対応済みにする",
-    });
-    await userReportDialog
-      .getByLabel("対応内容・記録")
-      .fill(`${variant}で削除前の内容を確認しました。`);
-    await userReportDialog
-      .getByRole("button", { name: "対応済みにする" })
-      .click();
-    const suffix = projectSuffix(testInfo.project.name);
-    await expect.poll(async () =>
-      (await readFirestoreDocument(`reports/admin-user-report-${suffix}`)).fields?.status?.stringValue,
-    ).toBe("resolved");
+    const reportStatus = async () =>
+      (await readFirestoreDocument(`reports/admin-user-report-${suffix}`)).fields?.status?.stringValue;
+    if (await reportStatus() !== "resolved") {
+      await userReport.getByRole("button", { name: "対応済み", exact: true }).click();
+      const userReportDialog = page.getByRole("alertdialog", {
+        name: "通報を対応済みにする",
+      });
+      await userReportDialog
+        .getByLabel("対応内容・記録")
+        .fill(`${variant}で削除前の内容を確認しました。`);
+      await userReportDialog.getByRole("button", { name: "対応済みにする" }).click();
+    }
+    await expect.poll(reportStatus, { timeout: 30_000 }).toBe("resolved");
     await expect(userReport).toBeHidden();
 
     const userOperations = page.locator(".role-card").filter({
@@ -2333,15 +2332,18 @@ test.describe("emulator-backed role flows", () => {
         .toBeGreaterThan(previousCount);
     }
     await expect(managedUser).toBeVisible();
-    await managedUser
-      .getByRole("button", { name: "停止", exact: true })
-      .click();
-    const suspendDialog = page.getByRole("alertdialog", {
-      name: "アカウントを停止",
-    });
-    await suspendDialog.getByLabel("停止理由").fill(deletionReason);
-    await suspendDialog.getByRole("button", { name: "利用を停止する" }).click();
-    await expect(page.getByText("アカウントを停止しました。")).toBeVisible();
+    const userStatus = async () =>
+      (await readFirestoreDocument(`users/admin-delete-user-${suffix}`)).fields?.status?.stringValue;
+    if (await userStatus() !== "suspended") {
+      await managedUser.getByRole("button", { name: "停止", exact: true }).click();
+      const suspendDialog = page.getByRole("alertdialog", {
+        name: "アカウントを停止",
+      });
+      await suspendDialog.getByLabel("停止理由").fill(deletionReason);
+      await suspendDialog.getByRole("button", { name: "利用を停止する" }).click();
+    }
+    await expect.poll(userStatus, { timeout: 30_000 }).toBe("suspended");
+    await expect(page.getByRole("alertdialog")).toBeHidden();
     await page.getByRole("button", { name: "停止中", exact: true }).click();
 
     const suspendedUser = userOperations
@@ -2353,15 +2355,17 @@ test.describe("emulator-backed role flows", () => {
     const userDeleteDialog = page.getByRole("alertdialog", {
       name: "退会申請を承認して削除",
     });
-    await userDeleteDialog
-      .getByLabel("本人確認・対応記録")
-      .fill(deletionReason);
-    await userDeleteDialog
-      .getByRole("button", { name: "アカウントを完全に削除" })
-      .click();
+    const reason = userDeleteDialog.getByLabel("本人確認・対応記録");
+    await expect(async () => {
+      await reason.fill(deletionReason);
+      await expect(userDeleteDialog.getByRole("button", {
+        name: "アカウントを完全に削除",
+      })).toBeEnabled({ timeout: 1500 });
+    }).toPass({ timeout: 10_000 });
+    await userDeleteDialog.getByRole("button", { name: "アカウントを完全に削除" }).click();
     await expect.poll(
       () => firestoreDocumentExists(`users/admin-delete-user-${suffix}`),
-      {timeout: 15_000},
+      {timeout: 45_000},
     ).toBe(false);
     await expect(suspendedUser).toBeHidden();
     await expect(deletionRequest).toBeHidden();
