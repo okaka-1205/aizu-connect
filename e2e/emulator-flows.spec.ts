@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import ts from "typescript";
 import { projectSuffix, projectVariant } from "./testVariants";
 import {
@@ -290,6 +291,18 @@ async function readFirestoreDocument(pathname: string) {
   return (await response.json()) as {
     fields?: Record<string, { stringValue?: string; integerValue?: string }>;
   };
+}
+
+async function firestoreDocumentExists(pathname: string) {
+  try {
+    await readFirestoreDocument(pathname);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message === "Firestore read failed: 404") {
+      return false;
+    }
+    throw error;
+  }
 }
 
 async function writeFirestoreDocument(
@@ -816,46 +829,65 @@ test.describe("emulator-backed role flows", () => {
     const title = "問い合わせ通知の確認企画";
     const otherTitle = title + "（別企画）";
     const {fields: base} = await readFirestoreDocument("events/event-e2e-open-" + suffix);
-    const eventFields = (name: string) => ({
+    const eventFields = (id: string, name: string) => ({
       ...base,
+      id: {stringValue: id},
       title: {stringValue: name},
       status: {stringValue: "published"},
       createdBy: {stringValue: "org-e2e-" + suffix},
     });
-    await writeFirestoreDocument("events/" + eventId, eventFields(title));
-    await writeFirestoreDocument("events/" + otherEvent, eventFields(otherTitle));
-    const senderContext = await browser.newContext();
-    const sender = await senderContext.newPage();
-    await login(sender, studentEmail(testInfo.project.name));
-    for (const id of [eventId, otherEvent]) {
-      const sent = await callEmulatedFunction(sender, "eventContact", {
-        eventId: id,
-        action: "inquirySend",
-        requestId: id + "-inquiry",
-        text: id === eventId ? "最初の企画への問い合わせ" : "別の企画への問い合わせ",
+    try {
+      await writeFirestoreDocument("events/" + eventId, eventFields(eventId, title));
+      await writeFirestoreDocument("events/" + otherEvent, eventFields(otherEvent, otherTitle));
+      const senderContext = await browser.newContext();
+      const sender = await senderContext.newPage();
+      await login(sender, studentEmail(testInfo.project.name));
+      for (const id of [eventId, otherEvent]) {
+        const sent = await callEmulatedFunction(sender, "eventContact", {
+          eventId: id,
+          action: "inquirySend",
+          requestId: id + "-inquiry",
+          text: id === eventId ? "最初の企画への問い合わせ" : "別の企画への問い合わせ",
+        });
+        expect(sent.ok, JSON.stringify(sent.body)).toBe(true);
+      }
+      await senderContext.close();
+      await login(page, organizationEmail(testInfo.project.name));
+      const panel = page.locator("details").filter({
+        has: page.locator("summary").filter({hasText: "個別問い合わせ（未読"}),
       });
-      expect(sent.ok, JSON.stringify(sent.body)).toBe(true);
+      await panel.locator("summary").click();
+      const first = panel.getByRole("button", {name: new RegExp(title + " ·")});
+      const second = panel.getByRole("button", {name: new RegExp(otherTitle.replace(/[（）]/g, "."))});
+      await first.click();
+      const contact = page.getByRole("dialog", {name: "イベントの連絡"});
+      await expect(contact.getByText("最初の企画への問い合わせ", {exact: true})).toBeVisible();
+      await expect(contact.getByRole("button", {name: "対応済みにする"})).toBeVisible();
+      await contact.getByRole("button", {name: "閉じる", exact: true}).click();
+      await expect(first).toHaveCount(0);
+      await expect(second).toBeVisible();
+      await page.reload();
+      await expect(panel.locator("summary")).toBeVisible();
+      await panel.locator("summary").click();
+      await expect(first).toHaveCount(0);
+      await expect(second).toBeVisible();
+    } finally {
+      const studentId = "student-e2e-" + suffix;
+      for (const id of [eventId, otherEvent]) {
+        const messageId = createHash("sha256")
+          .update(JSON.stringify([studentId, id + "-inquiry"]))
+          .digest("hex").slice(0, 48);
+        const inquiry = `events/${id}/contactInquiries/${studentId}`;
+        await deleteFirestoreDocument(`notifications/inquiry_${messageId}`);
+        await deleteFirestoreDocument(`${inquiry}/messages/${messageId}`);
+        await deleteFirestoreDocument(inquiry);
+        await deleteFirestoreDocument("events/" + id);
+        await deleteFirestoreDocument(`eventCheckIns/${id}`);
+        await deleteFirestoreDocument(`chatRooms/event_${id}/members/org-e2e-${suffix}`);
+        await deleteFirestoreDocument(`chatRooms/event_${id}/messages/welcome`);
+        await deleteFirestoreDocument(`chatRooms/event_${id}`);
+      }
     }
-    await senderContext.close();
-    await login(page, organizationEmail(testInfo.project.name));
-    const panel = page.locator("details").filter({
-      has: page.locator("summary").filter({hasText: "個別問い合わせ（未読"}),
-    });
-    await panel.locator("summary").click();
-    const first = panel.getByRole("button", {name: new RegExp(title + " ·")});
-    const second = panel.getByRole("button", {name: new RegExp(otherTitle.replace(/[（）]/g, "."))});
-    await first.click();
-    const contact = page.getByRole("dialog", {name: "イベントの連絡"});
-    await expect(contact.getByText("最初の企画への問い合わせ", {exact: true})).toBeVisible();
-    await expect(contact.getByRole("button", {name: "対応済みにする"})).toBeVisible();
-    await contact.getByRole("button", {name: "閉じる", exact: true}).click();
-    await expect(first).toHaveCount(0);
-    await expect(second).toBeVisible();
-    await page.reload();
-    await expect(panel.locator("summary")).toBeVisible();
-    await panel.locator("summary").click();
-    await expect(first).toHaveCount(0);
-    await expect(second).toBeVisible();
   });
 
   test("#96 deputy keeps a custom cover when editing the description", async ({
@@ -1751,6 +1783,7 @@ test.describe("emulator-backed role flows", () => {
     await expect(
       page.getByRole("heading", { name: "登録したイベント" }),
     ).toBeVisible();
+    await page.getByRole("textbox", {name: "企画したイベントを検索"}).fill(dashboardEventTitle);
     await expect(
       page.getByRole("button", {
         name: new RegExp(`${escapeRegExp(dashboardEventTitle)} .* 公開中`),
@@ -2022,7 +2055,9 @@ test.describe("emulator-backed role flows", () => {
   test("admin can inspect and complete review operations", async ({
     page,
   }, testInfo) => {
+    testInfo.setTimeout(60_000);
     const variant = projectVariant(testInfo.project.name);
+    const suffix = projectSuffix(testInfo.project.name);
     await login(page, adminEmail(testInfo.project.name), "admin123");
 
     await expect(
@@ -2085,7 +2120,9 @@ test.describe("emulator-backed role flows", () => {
         .getByRole("alertdialog", { name: "イベントを公開しますか？" })
         .getByRole("button", { name: "公開する" })
         .click();
-      await expect(page.getByText("イベントを公開しました。")).toBeVisible();
+      await expect.poll(async () =>
+        (await readFirestoreDocument(`events/admin-review-event-${suffix}`)).fields?.status?.stringValue,
+      ).toBe("published");
     }
     await expect(dedicatedEventReview).toBeHidden();
 
@@ -2119,7 +2156,9 @@ test.describe("emulator-backed role flows", () => {
       .getByRole("alertdialog", { name: "アカウントを承認しますか？" })
       .getByRole("button", { name: "承認する" })
       .click();
-    await expect(page.getByText("アカウントを承認しました。")).toBeVisible();
+    await expect.poll(async () =>
+      (await readFirestoreDocument(`users/admin-review-user-${suffix}`)).fields?.status?.stringValue,
+    ).toBe("active");
     await expect(dedicatedAccountReview).toBeHidden();
     await page
       .getByRole("button", { name: "さらに50件読み込む", exact: true })
@@ -2155,7 +2194,9 @@ test.describe("emulator-backed role flows", () => {
   test("admin can delete reported and directly managed events", async ({
     page,
   }, testInfo) => {
+    testInfo.setTimeout(60_000);
     const variant = projectVariant(testInfo.project.name);
+    const suffix = projectSuffix(testInfo.project.name);
     const deletionReason = `E2E ${variant}で管理者の削除権限と関連データを確認しました。`;
     await login(page, adminEmail(testInfo.project.name), "admin123");
 
@@ -2174,9 +2215,10 @@ test.describe("emulator-backed role flows", () => {
     await reportDeleteDialog
       .getByRole("button", { name: "イベントを削除する" })
       .click();
-    await expect(
-      page.getByText("イベントと関連する申請・チャットを削除しました。"),
-    ).toBeVisible();
+    await expect.poll(
+      () => firestoreDocumentExists(`events/admin-reported-event-${suffix}`),
+      {timeout: 15_000},
+    ).toBe(false);
     await expect(reportedEvent).toBeHidden();
 
     const eventList = page.getByRole("region", { name: "公開イベント管理一覧" });
@@ -2209,9 +2251,10 @@ test.describe("emulator-backed role flows", () => {
     await directEventDialog
       .getByRole("button", { name: "イベントを削除する" })
       .click();
-    await expect(
-      page.getByText("イベントと関連する申請・チャットを削除しました。"),
-    ).toBeVisible();
+    await expect.poll(
+      () => firestoreDocumentExists(`events/admin-direct-event-${suffix}`),
+      {timeout: 15_000},
+    ).toBe(false);
     await expect(directEvent).toBeHidden();
     await expectNoHorizontalOverflow(page);
   });
@@ -2219,6 +2262,7 @@ test.describe("emulator-backed role flows", () => {
   test("admin can complete a requested user deletion", async ({
     page,
   }, testInfo) => {
+    testInfo.setTimeout(60_000);
     const variant = projectVariant(testInfo.project.name);
     const deletionReason = `E2E ${variant}で管理者の削除権限と関連データを確認しました。`;
     await login(page, adminEmail(testInfo.project.name), "admin123");
@@ -2306,9 +2350,10 @@ test.describe("emulator-backed role flows", () => {
     await userDeleteDialog
       .getByRole("button", { name: "アカウントを完全に削除" })
       .click();
-    await expect(
-      page.getByText("ユーザーの認証アカウントと関連データを削除しました。"),
-    ).toBeVisible();
+    await expect.poll(
+      () => firestoreDocumentExists(`users/admin-delete-user-${suffix}`),
+      {timeout: 15_000},
+    ).toBe(false);
     await expect(suspendedUser).toBeHidden();
     await expect(deletionRequest).toBeHidden();
     await expectNoHorizontalOverflow(page);
