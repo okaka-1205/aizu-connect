@@ -222,7 +222,7 @@ export const applyAdminStateChange = async ({
       const reviewingProposal =
         review &&
         proposal?.status === "pending_review" &&
-        data.status === "published";
+        ["published", "unpublished"].includes(data.status);
       assertReviewedVersion(
         expectedUpdatedAt,
         reviewingProposal ? proposal.updatedAt : data.updatedAt,
@@ -292,6 +292,7 @@ export const applyAdminStateChange = async ({
           transaction.update(targetRef, {
             ...applied,
             status: "published",
+            moderationReason: FieldValue.delete(),
             revision,
             applicantCount: occupied + waiting.length,
             ...(important ? {latestImportantChangeRevision: revision} : {}),
@@ -388,6 +389,13 @@ export const applyAdminStateChange = async ({
           action === "unpublish_event" ?
             "unpublished" :
             "published";
+      if (status === "published" &&
+        Number(data.capacity) < Number(data.applicantCount ?? 0)) {
+        throw new HttpsError(
+          "failed-precondition",
+          "定員が確保済みの枠数を下回っています。",
+        );
+      }
       if (
         status === "published" &&
         !hasRequiredCommerceDisclosure(data)

@@ -140,6 +140,8 @@ export type ApplicationQuestion = {
 };
 
 export type ApplicationAnswer = {
+  questionType?: ApplicationQuestion["type"];
+  questionOptions?: string[];
   questionId: string;
   containsSensitiveInfo?: boolean;
   label: string;
@@ -253,6 +255,8 @@ export type NotificationItem = {
   targetType?: string;
   targetId?: string;
   noticeId?: string;
+  inquiryThreadId?: string;
+  eventTitle?: string;
   createdAt?: Timestamp;
 };
 

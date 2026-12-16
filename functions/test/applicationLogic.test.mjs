@@ -410,11 +410,15 @@ describe("application question validation", () => {
           questionId: "motivation",
           label: "参加目的",
           value: "地域の方と交流したいです。",
+          questionType: "textarea",
+          questionOptions: [],
         },
         {
           questionId: "transport",
           label: "交通手段",
           value: "徒歩",
+          questionType: "select",
+          questionOptions: ["徒歩", "公共交通"],
         },
       ],
     );

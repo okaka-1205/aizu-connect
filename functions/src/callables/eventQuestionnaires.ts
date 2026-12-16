@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {FieldValue, Timestamp} from "firebase-admin/firestore";
+import {FieldPath, FieldValue, Timestamp} from "firebase-admin/firestore";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import {
   activeCallableOptions,
@@ -110,6 +110,19 @@ const recruitment = (eventId: string) =>
 const optIn = (uid: string) =>
   db.doc(`users/${uid}/eventInvitationSettings/consent`);
 
+const consentingStudents = async (tx: Tx, targets: string[]) => {
+  if (!targets.length) return [];
+  const checks = await tx.getAll(
+    ...targets.map(optIn),
+    ...targets.map((id) => db.doc(`users/${id}`)),
+  );
+  return targets.filter((_, i) => {
+    const account = checks[i + targets.length];
+    return checks[i].get("enabled") === true &&
+      account.get("status") === "active" && account.get("role") === "student";
+  });
+};
+
 export const eventQuestionnaires = onCall(
   activeCallableOptions,
   (request) => {
@@ -202,7 +215,7 @@ async function manageRecruitment(
         "申込が記録されています。活動ページから参加状況を確認してください。",
       );
     }
-    tx.set(ref.collection("declined").doc(uid), {at: stamp()});
+    tx.set(ref.collection("declined").doc(uid), {studentId: uid, at: stamp()});
     return {ok: true};
   }
   if (action === "recruitmentSave") {
@@ -212,28 +225,15 @@ async function manageRecruitment(
       const previous = requiredDocumentId(input.previousEventId);
       const source = await tx.get(db.doc(`events/${previous}`));
       if (source.data()?.createdBy !== uid) return deny();
-      return {
-        targets:
-          (await tx.get(recruitment(previous))).get("targets") ?? [],
-      };
+      const previousTargets =
+        (await tx.get(recruitment(previous))).get("targets") ?? [];
+      return {targets: await consentingStudents(tx, previousTargets)};
     }
     if (!Array.isArray(next) || next.length > 100) return invalid();
     next = [...new Set(next.map(requiredDocumentId))];
     const requested = next as string[];
-    const checks = requested.length ?
-      await tx.getAll(
-        ...requested.map(optIn),
-        ...requested.map((id) => db.doc(`users/${id}`)),
-      ) :
-      [];
-    const valid = requested.filter(
-      (id, index) =>
-        checks[index]?.get("enabled") === true &&
-        checks[index + requested.length]?.get("status") ===
-          "active" &&
-        checks[index + requested.length]?.get("role") === "student" &&
-        id !== uid,
-    );
+    const valid = (await consentingStudents(tx, requested))
+      .filter((id) => id !== uid);
     if (valid.length !== requested.length) {
       throw new HttpsError(
         "failed-precondition",
@@ -254,17 +254,7 @@ async function manageRecruitment(
     applications.map((app) => [app.uid, app.status]),
   );
   const declines = new Set(declined.docs.map((d) => d.id));
-  const reads = targets.length ?
-    await tx.getAll(
-      ...targets.map(optIn),
-      ...targets.map((id) => db.doc(`users/${id}`)),
-    ) :
-    [];
-  const eligible = targets.filter(
-    (_, i) =>
-      reads[i]?.get("enabled") === true &&
-      reads[i + targets.length]?.get("status") === "active",
-  );
+  const eligible = await consentingStudents(tx, targets);
   const applied = eligible.filter((id) =>
     countsAsApplicant.includes(byPerson.get(id) ?? ""),
   ).length;
@@ -279,7 +269,7 @@ async function manageRecruitment(
   );
   if (action === "recruitmentList") {
     return {
-      targets,
+      targets: eligible,
       applied,
       notComing,
       missing: missing.length,
@@ -346,33 +336,51 @@ async function managePoll(
     audience === "confirmed" ?
       ["confirmed", "attended"].includes(status) :
       countsAsApplicant.includes(status);
+  const toPoll = (doc: FirebaseFirestore.DocumentSnapshot) => ({
+    id: doc.id,
+    title: doc.get("title"),
+    deadline: doc.get("deadline").toMillis(),
+    audience: doc.get("audience"),
+    questions: doc.get("questions"),
+  });
   if (input.action === "pollList") {
     const list = await tx.get(
       collection.orderBy("createdAt", "desc").limit(50),
     );
     return list.docs
-      .filter(
-        (doc) => owner || canRead(doc.get("audience"), currentStatus),
-      )
-      .map((doc) => ({
-        id: doc.id,
-        title: doc.get("title"),
-        deadline: doc.get("deadline").toMillis(),
-        audience: doc.get("audience"),
-        questions: doc.get("questions"),
-      }));
+      .filter((doc) => owner || canRead(doc.get("audience"), currentStatus))
+      .map(toPoll);
+  }
+  if (input.action === "pollPage") {
+    if (!owner && !countsAsApplicant.includes(currentStatus)) {
+      return {polls: [], next: null};
+    }
+    let query = collection.orderBy("createdAt", "desc")
+      .orderBy(FieldPath.documentId(), "desc").limit(51);
+    if (input.after) {
+      const cursor = await tx.get(
+        collection.doc(requiredDocumentId(input.after)),
+      );
+      if (!cursor.exists) return invalid();
+      query = query.startAfter(cursor);
+    }
+    const list = await tx.get(query);
+    return {
+      polls: list.docs.slice(0, 50)
+        .filter((doc) => owner || canRead(doc.get("audience"), currentStatus))
+        .map(toPoll),
+      next: list.size > 50 ? list.docs[49].id : null,
+    };
   }
   const id = requiredDocumentId(input.pollId);
   const ref = collection.doc(id);
   const current = await tx.get(ref);
   if (input.action === "pollCreate") {
     if (!owner) return deny();
-    if (current.exists) return {ok: true};
     const {deadline, audience} = input;
     if (
       typeof deadline !== "number" ||
       !Number.isSafeInteger(deadline) ||
-      deadline <= Date.now() ||
       deadline > Date.now() + 365 * 86400_000 ||
       !["confirmed", "applicants"].includes(audience)
     ) {
@@ -380,6 +388,22 @@ async function managePoll(
     }
     const title = requiredText(input.title, 100);
     const questions = prepareQuestions(input.questions);
+    if (current.exists) {
+      if (
+        current.get("title") === title &&
+        current.get("audience") === audience &&
+        current.get("deadline").toMillis() === deadline &&
+        JSON.stringify(prepareQuestions(current.get("questions"))) ===
+          JSON.stringify(questions)
+      ) {
+        return {ok: true};
+      }
+      throw new HttpsError(
+        "already-exists",
+        "前回の内容は配信済みです。配信済みアンケートを確認してください。",
+      );
+    }
+    if (deadline <= Date.now()) return invalid();
     const targets = (await roster(tx, eventId)).filter((app) =>
       canRead(audience, app.status),
     );
@@ -420,6 +444,7 @@ async function managePoll(
   if (!poll || (!owner && !canRead(poll.audience, currentStatus))) {
     return deny();
   }
+  if (input.action === "pollGet") return toPoll(current);
   const responses = ref.collection("pollResponses");
   const answer = responses.doc(uid);
   const open = Date.now() < poll.deadline.toMillis();

@@ -135,6 +135,7 @@ try {
         data: {
           eventId: "versioned",
           mode: "update",
+          expectedEdit: { status: "pending_review", revision: 0, proposal: false, updatedAt: version(before) },
           event: plan("New unreviewed content"),
         },
       });
@@ -199,6 +200,7 @@ try {
                   data: {
                     eventId: "concurrent-review",
                     mode: "update",
+                    expectedEdit: { status: "pending_review", revision: 0, proposal: false, updatedAt: expected },
                     event: plan("Concurrent new content"),
                   },
                 });
@@ -225,7 +227,11 @@ try {
             return false;
           },
         );
-        await edit;
+        if (approved) {
+          await assert.rejects(edit, (error) => error.code === "aborted");
+        } else {
+          await edit;
+        }
       } finally {
         db.runTransaction = originalTransaction;
       }
@@ -239,8 +245,7 @@ try {
       }
       assert.equal(after.title, "concurrent-review");
       assert.equal(after.status, "published");
-      assert.equal(revision.get("title"), "Concurrent new content");
-      assert.equal(revision.get("status"), "pending_review");
+      assert.equal(revision.exists, false);
       await assert.rejects(
         adminManageResource.run(
           request(
@@ -704,6 +709,212 @@ try {
       }
     },
   );
+  const api = requireFunctions("./lib/index.js");
+  const invoke = (name, uid, data) => api[name].run({auth: actor(uid), data});
+  const owner = "review-organizer";
+  const student = "followup-student";
+  const deputy = "followup-deputy";
+  await user(student);
+  await user(deputy);
+  const read = async (path) => (await db.doc(path).get()).data();
+  const write = (path, data) => db.doc(path).set(data);
+  const review = async (action, id, nonce, path = "events") =>
+    adminManageResource.run(request(action, id, nonce, version((await read(`${path}/${id}`)).updatedAt)));
+  const editVersion = async (id) => {
+    const live = await read(`events/${id}`);
+    const draft = await read(`eventRevisions/${id}`);
+    return {
+      status: live.status, revision: live.revision ?? 0, proposal: !!draft,
+      updatedAt: version((draft ?? live).updatedAt),
+    };
+  };
+  const submitPlan = async (id, uid, patch, expectedEdit) =>
+    invoke("saveEventPlan", uid, {
+      eventId: id, mode: "update",
+      event: {...plan("Updated event"), ...patch},
+      expectedEdit: expectedEdit ?? await editVersion(id),
+    });
+  const application = (eventId, studentId, status) => ({
+    eventId, studentId, status, organizationId: owner, studentName: studentId,
+  });
+
+  await check("#98 suspended event keeps its approved version and validates the replacement", async () => {
+    const id = "followup-republication";
+    await event(id, {status: "published", applicantCount: 2, capacity: 2, revision: 4});
+    await submitPlan(id, owner, {location: "Preserved proposal"});
+    await review("unpublish_event", id, "followup_pause_01");
+    await review("restore_event", id, "followup_restore_01");
+    assert.equal((await read("events/" + id)).revision, 4);
+    assert.equal((await read("eventRevisions/" + id)).location, "Preserved proposal");
+    assert.equal((await db.collection("eventChanges").where("eventId", "==", id).get()).size, 0);
+    await review("unpublish_event", id, "followup_pause_02");
+    await submitPlan(id, owner, {capacity: 1, location: "Updated venue"});
+    assert.equal((await read("events/" + id)).status, "unpublished");
+    await assert.rejects(review("approve_event", id, "followup_invalid_01", "eventRevisions"),
+      (err) => err.code === "failed-precondition");
+    await submitPlan(id, owner, {capacity: 2, location: "Updated venue"});
+    const reviewResult = await review("approve_event", id, "followup_approve_01", "eventRevisions");
+    assert.equal((await read("events/" + id)).revision, 5);
+    const change = await read("eventChanges/" + reviewResult.operationId);
+    assert.equal(change.important, true);
+    assert.equal(change.revision, 5);
+  });
+
+  await check("#99 owner and deputy can read the proposal and cannot overwrite newer edits", async () => {
+    const id = "followup-deputy-event";
+    await event(id, {status: "published"});
+    await write(`eventStaff/${id}/operators/${deputy}`, {ownerId: owner, role: "deputy", status: "active"});
+    const before = await editVersion(id);
+    const ownerClient = env.authenticatedContext(owner, {email_verified: true}).firestore();
+    const deputyClient = env.authenticatedContext(deputy, {email_verified: true}).firestore();
+    const proposalPath = "eventRevisions/" + id;
+    assert.equal((await ownerClient.doc(proposalPath).get()).exists, false);
+    await submitPlan(id, owner, {location: "Owner venue"}, before);
+    await assert.rejects(submitPlan(id, deputy, {title: "Stale edit"}, before), (err) => err.code === "aborted");
+    assert.equal((await deputyClient.doc(proposalPath).get()).data().location, "Owner venue");
+    await assertFails(env.authenticatedContext(student, {email_verified: true}).firestore().doc(proposalPath).get());
+    const shared = await editVersion(id);
+    await submitPlan(id, deputy, {title: "Deputy edited", location: "Owner venue"}, shared);
+    await assert.rejects(submitPlan(id, owner, {}, shared), (err) => err.code === "aborted");
+    const priorApproval = await editVersion(id);
+    assert.equal((await read("events/" + id)).title, id);
+    await review("approve_event", id, "followup_approve_02", "eventRevisions");
+    await assert.rejects(submitPlan(id, owner, {}, priorApproval), (err) => err.code === "aborted");
+    assert.equal((await read("events/" + id)).location, "Owner venue");
+  });
+
+  await check("#100 withdrawal stops at the start, and a late cancellation never promotes", async () => {
+    for (const [description, offset] of [["future", 86400000], ["started", 0], ["past", -86400000]]) {
+      const id = "followup-" + description;
+      const start = Date.now() + offset;
+      await event(id, {status: "published", applicantCount: 1, capacity: 1, revision: 1,
+        latestImportantChangeRevision: 1, startAt: Timestamp.fromMillis(start),
+        endAt: Timestamp.fromMillis(start + 3600000)});
+      const self = `eventApplications/${id}_${student}`;
+      const waiting = `eventApplications/${id}_${deputy}`;
+      await write(self, {...application(id, student, "confirmed"), latestChangeImportant: true, latestChangeRevision: 1});
+      await write(waiting, {...application(id, deputy, "waitlisted"), waitlistSequence: 1});
+      const decline = invoke("respondToEventChange", student, {eventId: id, revision: 1, choice: "decline"});
+      if (offset > 0) {
+        await decline;
+        assert.equal((await read(waiting)).status, "pending");
+        assert.equal((await read("events/" + id)).applicantCount, 1);
+      } else {
+        await assert.rejects(decline, (err) => err.code === "failed-precondition");
+        assert.equal((await read(self)).status, "confirmed");
+        const {releaseApplicationCapacity} = requireFunctions("./lib/services/applicationCapacity.js");
+        await db.runTransaction((tx) => releaseApplicationCapacity(tx, db.doc("events/" + id)));
+        assert.equal((await read(waiting)).status, "waitlisted");
+        assert.equal((await read("events/" + id)).applicantCount, 0);
+      }
+    }
+  });
+
+  const questionnaireEvent = "followup-questionnaires";
+  await event(questionnaireEvent, {status: "published"});
+  const questionnaire = (uid, action, fields = {}) =>
+    invoke("eventQuestionnaires", uid, {eventId: questionnaireEvent, action, ...fields});
+
+  await check("#102 deletion clears recruitment data and copied lists keep active students", async () => {
+    const deleted = "followup-deleted";
+    await user(deleted);
+    await questionnaire(deleted, "preferences", {enabled: true});
+    await questionnaire(student, "preferences", {enabled: true});
+    await questionnaire(owner, "recruitmentSave", {targets: [deleted, student]});
+    await questionnaire(deleted, "recruitmentDecline");
+    await adminManageResource.run(request("delete_user", deleted, "followup_delete_01"));
+    const settings = `events/${questionnaireEvent}/recruitment/settings`;
+    assert.deepEqual((await read(settings)).targets, [student]);
+    assert.equal(await read(settings + "/declined/" + deleted), undefined);
+    await db.doc(settings).update({targets: [deleted, student]});
+    const copied = await questionnaire(owner, "recruitmentSave", {previousEventId: questionnaireEvent});
+    assert.deepEqual(copied.targets, [student]);
+    assert.equal((await questionnaire(owner, "recruitmentList")).missing, 1);
+    assert.equal((await questionnaire(owner, "recruitmentRemind")).sent, 1);
+    await questionnaire(student, "preferences", {enabled: false});
+    assert.equal((await questionnaire(owner, "recruitmentRemind")).sent, 0);
+  });
+
+  await check("#104 a communication manager can acknowledge only their own eligible notice", async () => {
+    const id = questionnaireEvent;
+    const staff = (uid) => `eventStaff/${id}/operators/${uid}`;
+    await write(staff(student), {ownerId: owner, status: "active", role: "communication"});
+    await write(staff(deputy), {ownerId: owner, status: "active", role: "communication"});
+    await write(`eventApplications/${id}_${student}`, application(id, student, "confirmed"));
+    const contact = (uid, action, fields = {}) =>
+      invoke("eventContact", uid, {eventId: id, action, ...fields});
+    const {audiences} = await contact(owner, "list");
+    const {noticeId} = await contact(owner, "publish", {
+      requestId: "followup_notice_01", text: "Meeting notice", audience: "confirmed",
+      important: true, requiresAck: true, token: audiences.confirmed.token,
+    });
+    assert.equal((await contact(student, "list")).history[0].canConfirm, true);
+    await assert.rejects(contact(deputy, "confirm", {noticeId, targetId: student}),
+      (err) => err.code === "permission-denied");
+    await contact(student, "confirm", {noticeId});
+    assert.deepEqual((await contact(owner, "list")).history[0].pending, []);
+    assert.equal((await contact(owner, "remind", {noticeId})).count, 0);
+    await db.doc(staff(student)).update({status: "revoked"});
+    assert.equal((await contact(student, "list")).history[0].confirmed, true);
+  });
+
+  const poll = {
+    pollId: "followup-poll", title: "Original", deadline: Date.now() + 86400000,
+    audience: "applicants", questions: [{label: "Original question", kind: "text"}],
+  };
+  await check("#105 questionnaire retries compare all published content", async () => {
+    await questionnaire(owner, "pollCreate", poll);
+    await questionnaire(owner, "pollCreate", poll);
+    for (const patch of [
+      {title: "New title"}, {audience: "confirmed"}, {deadline: poll.deadline + 1000},
+      {questions: [{label: "New question", kind: "text"}]},
+    ]) {
+      await assert.rejects(questionnaire(owner, "pollCreate", {...poll, ...patch}),
+        (err) => err.code === "already-exists");
+    }
+    assert.equal((await questionnaire(owner, "pollGet", poll)).title, poll.title);
+    assert.equal((await db.collection("notifications").where("targetType", "==", "event_poll").get()).size, 1);
+  });
+
+  await check("#106 targeted poll opens directly and after a page with no eligible polls", async () => {
+    await db.doc(`eventApplications/${questionnaireEvent}_${student}`).update({status: "pending"});
+    const polls = db.collection(`events/${questionnaireEvent}/polls`);
+    const original = (await polls.doc(poll.pollId).get()).data();
+    const batch = db.batch();
+    for (let i = 0; i < 50; i++) {
+      batch.create(polls.doc(), {...original, audience: "confirmed",
+        createdAt: Timestamp.fromMillis(original.createdAt.toMillis() + i + 1)});
+    }
+    await batch.commit();
+    const first = await questionnaire(student, "pollPage");
+    assert.equal(first.polls.length, 0);
+    assert.ok(first.next);
+    const second = await questionnaire(student, "pollPage", {after: first.next});
+    assert.deepEqual(second.polls.map((item) => item.id), [poll.pollId]);
+    assert.equal(second.next, null);
+    assert.equal((await questionnaire(student, "pollGet", poll)).title, poll.title);
+    await polls.doc(poll.pollId).update({deadline: Timestamp.fromMillis(Date.now() - 1000)});
+    assert.equal((await questionnaire(student, "pollAnswer", poll)).open, false);
+    await db.doc(`eventApplications/${questionnaireEvent}_${student}`).update({status: "cancelled"});
+    await assert.rejects(questionnaire(student, "pollGet", poll),
+      (err) => err.code === "permission-denied");
+  });
+
+  await check("#107 adding and removing devices preserves saved preferences", async () => {
+    const {randomUUID} = require("node:crypto");
+    const push = (action, data = {}) => invoke("configureWebPush", student, {action, ...data});
+    const a = randomUUID();
+    const b = randomUUID();
+    const preferences = {confirmed: true, cancelled: true, important: false};
+    await push("register", {deviceId: a, token: randomUUID(), preferences});
+    assert.deepEqual((await push("read")).preferences, preferences);
+    await push("register", {deviceId: b, token: randomUUID(), preferences: {...preferences, important: true}});
+    assert.deepEqual((await push("read", {deviceId: a})).preferences, preferences);
+    await push("savePreferences", {deviceId: b, preferences: {...preferences, cancelled: false}});
+    await push("remove", {deviceId: b});
+    assert.equal((await push("read", {deviceId: b})).registered, false);
+    assert.deepEqual((await push("read", {deviceId: a})).preferences, {...preferences, cancelled: false});
+  });
   console.log(`Review regressions: ${passed} passed.`);
 } finally {
   db.runTransaction = originalTransaction;

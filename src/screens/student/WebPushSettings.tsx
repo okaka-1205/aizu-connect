@@ -17,6 +17,8 @@ export function WebPushSettings() {
   const [error, setError] = useState("");
   const [registered, setRegistered] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [hasPreferences, setHasPreferences] = useState(false);
   const [preferences, setPreferences] = useState(defaults);
   useEffect(() => {
     let active = true;
@@ -31,12 +33,12 @@ export function WebPushSettings() {
         const supported = await sdk.isSupported();
         if (!active || !supported) return;
         setAvailable(true);
-        const id = device();
-        if (!id) return;
-        const result = await call({ action: "read", deviceId: id });
+        const result = await call({ action: "read", deviceId: device() });
         if (!active) return;
         setRegistered(result.data.registered);
         setPreferences(result.data.preferences ?? defaults);
+        setHasPreferences(Boolean(result.data.preferences));
+        setLoaded(true);
       })
       .catch((e) => {
         if (active) setError(getFirebaseErrorMessage(e));
@@ -46,6 +48,7 @@ export function WebPushSettings() {
     };
   }, []);
   const register = async () => {
+    if (!loaded) return;
     setBusy(true);
     setError("");
     setStatus("");
@@ -67,9 +70,11 @@ export function WebPushSettings() {
       });
       const id = device() ?? crypto.randomUUID();
       savePushDevice(id);
-      await call({ action: "register", deviceId: id, token, preferences });
+      const result = await call({ action: "register", deviceId: id, token, preferences });
+      setPreferences(result.data.preferences ?? defaults);
+      setHasPreferences(true);
       setRegistered(true);
-      setStatus("ブラウザー通知の設定を保存しました。");
+      setStatus("この端末でブラウザー通知を有効にしました。");
     } catch (e) {
       setError(getFirebaseErrorMessage(e));
     } finally {
@@ -83,6 +88,7 @@ export function WebPushSettings() {
         <p>この環境ではアプリ内で通知を確認できます。</p>
       ) : (
         <>
+          <p>通知の種類は、同じアカウントで登録したすべての端末に適用されます。</p>
           {(
             [
               ["confirmed", "参加確定"],
@@ -94,6 +100,7 @@ export function WebPushSettings() {
               <input
                 type="checkbox"
                 checked={preferences[id]}
+                disabled={!loaded || busy || (hasPreferences && !registered)}
                 onChange={(e) =>
                   setPreferences((old) => ({ ...old, [id]: e.target.checked }))
                 }
@@ -104,8 +111,20 @@ export function WebPushSettings() {
           <div className="event-tool-row">
             <button
               type="button"
-              disabled={busy}
-              onClick={() => void register()}
+              disabled={!loaded || busy}
+              onClick={() => {
+                if (!registered) {
+                  void register();
+                  return;
+                }
+                setBusy(true);
+                setError("");
+                setStatus("");
+                void call({ action: "savePreferences", deviceId: device(), preferences })
+                  .then(() => setStatus("通知の種類を保存しました。"))
+                  .catch((error) => setError(getFirebaseErrorMessage(error)))
+                  .finally(() => setBusy(false));
+              }}
             >
               {registered
                 ? "通知設定を保存"

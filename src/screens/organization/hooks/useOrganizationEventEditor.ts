@@ -1,4 +1,4 @@
-import { collection, doc, Timestamp } from "firebase/firestore";
+import { collection, doc, getDocFromServer, Timestamp } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { defaultTakeaways, eventTemplates } from "../../../config/events";
@@ -38,6 +38,12 @@ export function useOrganizationEventEditor({
   setNotice: SetNotice;
 }) {
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
+  const editVersion = useRef<{
+    status: AizuEvent["status"];
+    revision: number;
+    proposal: boolean;
+    updatedAt: { seconds: number | null; nanoseconds: number | null };
+  } | null>(null);
   const originalDeadlines=useRef<Pick<AizuEvent,"applicationDeadline"|"cancellationDeadline">>({});
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
@@ -251,6 +257,30 @@ export function useOrganizationEventEditor({
     setEventImageSourceFile(null);
     setEventImageSourcePreview(null);
     setIsEventImageReviewOpen(false);
+  };
+
+  const editManagedEvent = async (id: string) => {
+    try {
+      const eventSnapshot = await getDocFromServer(doc(db, "events", id));
+      if (!eventSnapshot.exists()) throw new Error("企画が見つかりません。");
+      const event = { ...eventSnapshot.data(), id } as AizuEvent;
+      const proposal = ["published", "unpublished"].includes(event.status)
+        ? (await getDocFromServer(doc(db, "eventRevisions", id))).data()
+        : undefined;
+      const source = (proposal ?? event) as AizuEvent;
+      editVersion.current = {
+        status: event.status,
+        revision: event.revision ?? 0,
+        proposal: Boolean(proposal),
+        updatedAt: {
+          seconds: source.updatedAt?.seconds ?? null,
+          nanoseconds: source.updatedAt?.nanoseconds ?? null,
+        },
+      };
+      beginEditEvent({ ...event, ...proposal, id, status: event.status });
+    } catch (error) {
+      setNotice(getFirebaseErrorMessage(error), "error");
+    }
   };
 
   const duplicateEvent = (event: AizuEvent) => {
@@ -629,6 +659,7 @@ export function useOrganizationEventEditor({
           eventId: string;
           mode: "create" | "update";
           event: Record<string, unknown>;
+          expectedEdit?: typeof editVersion.current;
         },
         { eventId: string; status: "pending_review" }
       >(functions, "saveEventPlan");
@@ -636,6 +667,7 @@ export function useOrganizationEventEditor({
         eventId,
         mode: editingEventId ? "update" : "create",
         event: eventData,
+        ...(editingEventId ? { expectedEdit: editVersion.current } : {}),
       });
       window.localStorage.removeItem(`aizu-connect:event-draft:${appUser.uid}`);
       clearEventForm();
@@ -809,7 +841,7 @@ export function useOrganizationEventEditor({
     eventImageUploadProgress,
     selectedTemplate,
     moveToEventFormStep,
-    beginEditEvent,
+    editManagedEvent,
     clearEventForm,
     duplicateEvent,
     applyTemplate,

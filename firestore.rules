@@ -560,6 +560,9 @@ service cloud.firestore {
     }
 
     match /eventRevisions/{eventId} {
+      allow get: if isActiveCreator() &&
+        (get(/databases/$(database)/documents/events/$(eventId)).data.createdBy == request.auth.uid
+          || activeEventRole(eventId, ['deputy']));
       allow read: if isAdmin()
         || (isActiveCreator() && resource.data.createdBy == request.auth.uid);
       allow write: if false;

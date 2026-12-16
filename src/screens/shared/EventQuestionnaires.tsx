@@ -143,6 +143,9 @@ export function EventQuestionnaires({
   const [targets, setTargets] = useState("");
   const [previousId, setPreviousId] = useState("");
   const [polls, setPolls] = useState<Poll[]>([]);
+  const [nextPollPage, setNextPollPage] = useState<string | null>(null);
+  const [selectedPoll, setSelectedPoll] = useState<Poll>();
+  const [loadingPolls, setLoadingPolls] = useState(false);
   const [selected, setSelected] = useState(selectedId ?? "");
   const [summary, setSummary] = useState<Responses>();
   const [answers, setAnswers] = useState<Value[]>([]);
@@ -158,14 +161,18 @@ export function EventQuestionnaires({
   const [notice, setNotice] = useState("");
   const [version, refresh] = useState(0);
   const [requestId, newRequestId] = useState(() => crypto.randomUUID());
-  const poll = polls.find((option) => option.id === selected);
+  const [publishedConflict, setPublishedConflict] = useState(false);
+  const poll = selectedPoll?.id === selected ? selectedPoll : undefined;
 
   useEffect(() => {
     let active = true;
     const options = { eventId };
-    void request<Poll[]>("pollList", options)
+    void request<{polls: Poll[]; next: string | null}>("pollPage", options)
       .then((r) => {
-        if (active) setPolls(r);
+        if (active) {
+          setPolls(r.polls);
+          setNextPollPage(r.next);
+        }
       })
       .catch((e) => {
         if (active) setError(getFirebaseErrorMessage(e));
@@ -202,6 +209,10 @@ export function EventQuestionnaires({
     setReady(false);
     if (!selected) return;
     const input = { eventId, pollId: selected };
+    setSelectedPoll(undefined);
+    void request<Poll>("pollGet", input)
+      .then((value) => { if (active) setSelectedPoll(value); })
+      .catch((e) => { if (active) setError(getFirebaseErrorMessage(e)); });
     if (owner) {
       void request<Responses>("pollSummary", input)
         .then((r) => {
@@ -242,7 +253,25 @@ export function EventQuestionnaires({
   };
   const scoped = <T,>(action: string, input: Input = {}) =>
     request<T>(action, { eventId, ...input });
-  if (!owner && !access?.eligible && !polls.length && !error) return null;
+  if (!owner && !access?.eligible && !polls.length && !selected && !nextPollPage && !error) return null;
+  const loadOlderPolls = async () => {
+    setLoadingPolls(true);
+    setError("");
+    try {
+      const result = await scoped<{polls: Poll[]; next: string | null}>(
+        "pollPage", {after: nextPollPage},
+      );
+      setPolls((previous) => {
+        const ids = new Set(previous.map((item) => item.id));
+        return [...previous, ...result.polls.filter((item) => !ids.has(item.id))];
+      });
+      setNextPollPage(result.next);
+    } catch (error) {
+      setError(getFirebaseErrorMessage(error));
+    } finally {
+      setLoadingPolls(false);
+    }
+  };
   function download(current: Poll, summary: Responses) {
     const rows = [
       ["参加者", ...current.questions.map((q) => q.label)],
@@ -378,24 +407,36 @@ export function EventQuestionnaires({
             onSubmit={(e) => {
               e.preventDefault();
               void run(async () => {
-                await scoped("pollCreate", {
-                  pollId: requestId,
-                  title,
-                  deadline: tokyoTime(deadline).getTime(),
-                  audience,
-                  questions: questions.map((q) => ({
-                    ...q,
-                    options: q.options
-                      .split("\n")
-                      .map((v) => v.trim())
-                      .filter(Boolean),
-                  })),
-                });
+                try {
+                  await scoped("pollCreate", {
+                    pollId: requestId,
+                    title,
+                    deadline: tokyoTime(deadline).getTime(),
+                    audience,
+                    questions: questions.map((q) => ({
+                      ...q,
+                      options: q.options
+                        .split("\n")
+                        .map((v) => v.trim())
+                        .filter(Boolean),
+                    })),
+                  });
+                } catch (error) {
+                  if ((error as {code?: string}).code === "functions/already-exists") {
+                    setSelected(requestId);
+                    setPublishedConflict(true);
+                    setError("前回の内容は配信済みです。表示されたアンケートを確認してください。");
+                    return "";
+                  }
+                  throw error;
+                }
                 setSelected(requestId);
+                setPublishedConflict(false);
                 newRequestId(crypto.randomUUID());
                 setTitle("");
+                refresh((n) => n + 1);
                 return "アンケートを配信しました。";
-              });
+              }, false);
             }}
           >
             <label>
@@ -507,13 +548,22 @@ export function EventQuestionnaires({
               <input type="checkbox" required />
               宛先・設問・締切を確認しました
             </label>
-            <button type="submit" disabled={busy}>
+            <button type="submit" disabled={busy || publishedConflict}>
               配信
             </button>
+            {publishedConflict && (
+              <button type="button" onClick={() => {
+                newRequestId(crypto.randomUUID());
+                setPublishedConflict(false);
+                setError("");
+              }}>
+                入力内容を別のアンケートとして使う
+              </button>
+            )}
           </form>
         </details>
       )}
-      {polls.length > 0 && (
+      {(polls.length > 0 || poll) && (
         <label>
           追加アンケート
           <select
@@ -521,6 +571,9 @@ export function EventQuestionnaires({
             onChange={(e) => setSelected(e.target.value)}
           >
             <option value="">選択してください</option>
+            {poll && !polls.some((item) => item.id === poll.id) && (
+              <option value={poll.id}>{poll.title}</option>
+            )}
             {polls.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.title}
@@ -529,8 +582,15 @@ export function EventQuestionnaires({
           </select>
         </label>
       )}
+      {nextPollPage && (
+        <button type="button" disabled={loadingPolls || busy} onClick={() => void loadOlderPolls()}>
+          過去のアンケートを読み込む
+        </button>
+      )}
       {poll && (
         <div className="event-tool-stack">
+          <strong>{poll.title}</strong>
+          {poll.deadline <= Date.now() && <p>回答受付は終了しました。</p>}
           <p>回答期限 {format.format(poll.deadline)}（日本時間）</p>
           {owner && summary && (
             <>
@@ -539,7 +599,7 @@ export function EventQuestionnaires({
                 {summary.count - summary.responses.length}人
               </p>
               {poll.questions.map((q, i) =>
-                q.kind === "text" ? null : (
+                (
                   <section key={i}>
                     <h3>{q.label}</h3>
                     {q.options.map((option) => (

@@ -38,30 +38,52 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 export const configureWebPush = onCall(activeCallableOptions, (request) => {
   const uid = verifiedUid(request);
   const {action, deviceId, token, preferences} = request.data ?? {};
-  if (typeof deviceId !== "string" || !/^[a-f\d-]{36}$/i.test(deviceId)) {
+  if (
+    !(action === "read" && deviceId == null) &&
+    (typeof deviceId !== "string" || !/^[a-f\d-]{36}$/i.test(deviceId))
+  ) {
     throw new HttpsError("invalid-argument", "端末IDが不正です。");
   }
   return db.runTransaction(async (tx) => {
     await activeCreator(tx, uid);
     const pref = db.doc(`users/${uid}/webPush/preferences`);
+    const previous = await tx.get(pref);
+    if (action === "read" && deviceId == null) {
+      return {registered: false, preferences: previous.data() ?? null};
+    }
     const device = db.doc(`pushDevices/${deviceId}`);
     const snapshot = await tx.get(device);
     if (action === "read") {
-      const previous = (await tx.get(pref)).data();
       return {
         registered: snapshot.get("uid") === uid,
-        preferences: previous ?? null,
+        preferences: previous.data() ?? null,
       };
     }
     if (action === "remove") {
       if (snapshot.get("uid") === uid) tx.delete(device);
       return {registered: false};
     }
+    const validPreferences = kinds.every(
+      (kind) => typeof preferences?.[kind] === "boolean",
+    );
+    const newPreferences = () =>
+      Object.fromEntries(kinds.map((kind) => [kind, preferences[kind]]));
+    if (action === "savePreferences") {
+      if (!validPreferences) {
+        throw new HttpsError("invalid-argument", "通知設定を確認してください。");
+      }
+      if (snapshot.get("uid") !== uid) {
+        throw new HttpsError("failed-precondition", "この端末を登録し直してください。");
+      }
+      const value = newPreferences();
+      tx.set(pref, value);
+      return {registered: true, preferences: value};
+    }
     if (
       action !== "register" ||
       typeof token !== "string" ||
       !/^[A-Za-z0-9_:\-.]{20,4096}$/.test(token) ||
-      !kinds.every((kind) => typeof preferences?.[kind] === "boolean")
+      (!previous.exists && !validPreferences)
     ) {
       throw new HttpsError(
         "invalid-argument",
@@ -96,11 +118,9 @@ export const configureWebPush = onCall(activeCallableOptions, (request) => {
       tokenHash: hash(token),
       updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(
-      pref,
-      Object.fromEntries(kinds.map((kind) => [kind, preferences[kind]])),
-    );
-    return {registered: true};
+    const value = previous.exists ? previous.data() : newPreferences();
+    if (!previous.exists) tx.set(pref, value!);
+    return {registered: true, preferences: value};
   });
 });
 

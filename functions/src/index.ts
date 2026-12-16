@@ -181,9 +181,27 @@ export const saveEventPlan = onCall(
           "このイベントは現在編集できません。",
         );
       }
-      const revisionSource = previous?.status==="published" ?
-        (await transaction.get(db.doc(`eventRevisions/${eventId}`))).data() :
-        undefined;
+      const hasPublishedVersion =
+        previous?.status === "published" || previous?.status === "unpublished";
+      const proposalRef = db.doc(`eventRevisions/${eventId}`);
+      const revisionSource = hasPublishedVersion ?
+        (await transaction.get(proposalRef)).data() : undefined;
+      if (mode === "update") {
+        const expected = request.data?.expectedEdit;
+        const timestamp = (revisionSource ?? previous)?.updatedAt;
+        if (
+          expected?.status !== previous?.status ||
+          expected?.revision !== (previous?.revision ?? 0) ||
+          expected?.proposal !== Boolean(revisionSource) ||
+          expected?.updatedAt?.seconds !== (timestamp?.seconds ?? null) ||
+          expected?.updatedAt?.nanoseconds !== (timestamp?.nanoseconds ?? null)
+        ) {
+          throw new HttpsError(
+            "aborted",
+            "別の操作で企画が更新されました。最新の編集内容を開き直してください。",
+          );
+        }
+      }
       const retained = revisionSource ?? previous;
       const plan = normalizeEventPlanInput(request.data?.event, Date.now(), {
         application: retained?.applicationDeadline?.toMillis(),
@@ -242,8 +260,8 @@ export const saveEventPlan = onCall(
           waitlistNextSequence: 1,
           createdAt: FieldValue.serverTimestamp(),
         });
-      } else if (previous?.status==="published") {
-        transaction.set(db.doc(`eventRevisions/${eventId}`), {
+      } else if (hasPublishedVersion) {
+        transaction.set(proposalRef, {
           ...eventData, createdAt: FieldValue.serverTimestamp(),
           baseRevision: previous.revision??0,
         });

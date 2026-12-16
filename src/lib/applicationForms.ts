@@ -1,5 +1,5 @@
 import { toDateTimeInput } from "./appLogic";
-import type { AizuEvent, ApplicationQuestion, EventApplication } from "../types/domain";
+import type { AizuEvent, ApplicationAnswer, ApplicationQuestion, EventApplication } from "../types/domain";
 
 export function activitySchedule(application: EventApplication, event?: AizuEvent) {
   if (event && (!application.eventStartAt ||
@@ -85,3 +85,14 @@ export const answerLabel = (value?: string | boolean) =>
       ? "はい"
       : "いいえ"
     : value?.trim() || "未回答";
+
+export function answerMatchesQuestion(answer: ApplicationAnswer, question: ApplicationQuestion) {
+  if (answer.questionId !== question.id || answer.label !== question.label) return false;
+  if (answer.questionType && (
+    answer.questionType !== question.type ||
+    JSON.stringify(answer.questionOptions ?? []) !== JSON.stringify(question.options ?? [])
+  )) return false;
+  if (question.type === "checkbox") return typeof answer.value === "boolean" || answer.value === "";
+  if (typeof answer.value !== "string") return false;
+  return question.type !== "select" || !answer.value || question.options?.includes(answer.value) === true;
+}

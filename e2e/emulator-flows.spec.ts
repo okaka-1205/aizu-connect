@@ -807,6 +807,57 @@ test.describe("emulator-backed role flows", () => {
     await expect(dialog.getByText("訂正後の問い合わせ", { exact: true })).toBeVisible();
   });
 
+  test("#103 organization opens a specific unread inquiry and preserves other notifications", async ({
+    page, browser,
+  }, testInfo) => {
+    const suffix = projectSuffix(testInfo.project.name);
+    const eventId = `inquiry-notify-${suffix}-${Date.now()}`;
+    const otherEvent = eventId + "-other";
+    const title = "問い合わせ通知の確認企画";
+    const otherTitle = title + "（別企画）";
+    const {fields: base} = await readFirestoreDocument("events/event-e2e-open-" + suffix);
+    const eventFields = (name: string) => ({
+      ...base,
+      title: {stringValue: name},
+      status: {stringValue: "published"},
+      createdBy: {stringValue: "org-e2e-" + suffix},
+    });
+    await writeFirestoreDocument("events/" + eventId, eventFields(title));
+    await writeFirestoreDocument("events/" + otherEvent, eventFields(otherTitle));
+    const senderContext = await browser.newContext();
+    const sender = await senderContext.newPage();
+    await login(sender, studentEmail(testInfo.project.name));
+    for (const id of [eventId, otherEvent]) {
+      const sent = await callEmulatedFunction(sender, "eventContact", {
+        eventId: id,
+        action: "inquirySend",
+        requestId: id + "-inquiry",
+        text: id === eventId ? "最初の企画への問い合わせ" : "別の企画への問い合わせ",
+      });
+      expect(sent.ok, JSON.stringify(sent.body)).toBe(true);
+    }
+    await senderContext.close();
+    await login(page, organizationEmail(testInfo.project.name));
+    const panel = page.locator("details").filter({
+      has: page.locator("summary").filter({hasText: "個別問い合わせ（未読"}),
+    });
+    await panel.locator("summary").click();
+    const first = panel.getByRole("button", {name: new RegExp(title + " ·")});
+    const second = panel.getByRole("button", {name: new RegExp(otherTitle.replace(/[（）]/g, "."))});
+    await first.click();
+    const contact = page.getByRole("dialog", {name: "イベントの連絡"});
+    await expect(contact.getByText("最初の企画への問い合わせ", {exact: true})).toBeVisible();
+    await expect(contact.getByRole("button", {name: "対応済みにする"})).toBeVisible();
+    await contact.getByRole("button", {name: "閉じる", exact: true}).click();
+    await expect(first).toHaveCount(0);
+    await expect(second).toBeVisible();
+    await page.reload();
+    await expect(panel.locator("summary")).toBeVisible();
+    await panel.locator("summary").click();
+    await expect(first).toHaveCount(0);
+    await expect(second).toBeVisible();
+  });
+
   test("#96 deputy keeps a custom cover when editing the description", async ({
     page,
   }, testInfo) => {

@@ -70,7 +70,7 @@ import type {
 } from "../../types/domain";
 import { AccountDeletionPanel } from "../shared/AccountDeletionPanel";
 import { EventDrawer } from "../shared/EventDrawer";
-import { EventContactButton } from "../shared/EventContacts";
+import { EventContactButton, EventContacts } from "../shared/EventContacts";
 import { EventQuestionnaires } from "../shared/EventQuestionnaires";
 import { MessagesTab } from "../shared/MessagesTab";
 import {
@@ -173,6 +173,11 @@ export function OrganizationDashboard({
     setNotice,
   });
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [inquiryNotifications, setInquiryNotifications] = useState<NotificationItem[]>([]);
+  const [openedInquiry, setOpenedInquiry] = useState<NotificationItem | null>(null);
+  const markInquiryRead = (item: NotificationItem) =>
+    updateDoc(doc(db, "notifications", item.id), {isRead: true})
+      .catch(() => setNotice("問い合わせ通知を既読にできませんでした。", "error"));
   const [notificationQueryLimit, setNotificationQueryLimit] = useState(50);
   const [hasMoreNotifications, setHasMoreNotifications] = useState(false);
   const [eventSearch, setEventSearch] = useState("");
@@ -326,15 +331,6 @@ export function OrganizationDashboard({
       })) as AizuEvent[],
     );
   }, [appUser.uid, eventQueryLimit]);
-  const editManagedEvent=async(event:AizuEvent)=>{
-    try{
-      const proposal=event.status==="published"?await getDocs(query(
-        collection(db,"eventRevisions"),where("createdBy","==",appUser.uid),
-      )):null;
-      const draft=proposal?.docs.find(item=>item.id===event.id);
-      beginEditEvent(draft?({...event,...draft.data(),status:event.status,id:event.id} as AizuEvent):event);
-    }catch(error){setNotice(getFirebaseErrorMessage(error),"error");}
-  };
   const editor = useOrganizationEventEditor({
     appUser,
     organizationName,
@@ -359,7 +355,7 @@ export function OrganizationDashboard({
     isEventPreviewOpen,
     setIsEventPreviewOpen,
     setEventImageInputKey,
-    beginEditEvent,
+    editManagedEvent,
     duplicateEvent,
     buildPreviewEvent,
   } = editor;
@@ -409,6 +405,21 @@ export function OrganizationDashboard({
       () => setNotice("通知を取得できませんでした。", "error"),
     );
   }, [appUser.uid, notificationQueryLimit, setNotice]);
+
+  useEffect(() => onSnapshot(
+    query(
+      collection(db, "notifications"),
+      where("recipientId", "==", appUser.uid),
+      where("targetType", "==", "event_inquiry"),
+      where("isRead", "==", false),
+    ),
+    (snapshot) => setInquiryNotifications(
+      snapshot.docs
+        .map((item) => ({...item.data(), id: item.id}) as NotificationItem)
+        .sort((a, b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt)),
+    ),
+    () => setNotice("個別問い合わせの通知を取得できませんでした。", "error"),
+  ), [appUser.uid, setNotice]);
 
   useEffect(() => {
     setParticipantQueryLimit(50);
@@ -744,7 +755,21 @@ export function OrganizationDashboard({
             onMessages={openManagedMessages}
             onSettings={() => showOrganizationView("settings")}
           />
-          <StaffAssignments uid={appUser.uid} onEdit={beginEditEvent} onChat={eventId=>{
+          <details className="event-tool">
+            <summary>個別問い合わせ（未読 {inquiryNotifications.length} 件）</summary>
+            {inquiryNotifications.map((item) => (
+              <div key={item.id} className="event-tool-row">
+                <button type="button" onClick={() => setOpenedInquiry(item)}>
+                  {item.eventTitle ?? events.find((event) => event.id === item.targetId)?.title ?? item.title}
+                  {" · "}{item.createdAt?.toDate().toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})}
+                </button>
+                {!item.inquiryThreadId && (
+                  <button type="button" onClick={() => void markInquiryRead(item)}>既読にする</button>
+                )}
+              </div>
+            ))}
+          </details>
+          <StaffAssignments uid={appUser.uid} onEdit={editManagedEvent} onChat={eventId=>{
             selectOrganizationChatRoom("event_"+eventId);showOrganizationView("messages");
           }}/>
         </>
@@ -894,7 +919,7 @@ export function OrganizationDashboard({
                         ].includes(event.status) && (
                           <button
                             type="button"
-                            onClick={() => void editManagedEvent(event)}
+                            onClick={() => void editManagedEvent(event.id)}
                           >
                             <Settings size={13} />
                             編集
@@ -1067,7 +1092,7 @@ export function OrganizationDashboard({
                 <button
                   type="button"
                   onClick={() => {
-                    if (selectedEvent) beginEditEvent(selectedEvent);
+                    if (selectedEvent) void editManagedEvent(selectedEvent.id);
                   }}
                 >
                   編集する
@@ -1577,6 +1602,22 @@ export function OrganizationDashboard({
             />
           </div>
         </section>
+      )}
+      {openedInquiry?.targetId && (
+        <EventContacts
+          key={openedInquiry.id}
+          eventId={openedInquiry.targetId}
+          manager
+          start="inquiries"
+          initialThread={openedInquiry.inquiryThreadId}
+          onThreadViewed={(thread) => {
+            if (thread === openedInquiry.inquiryThreadId &&
+              inquiryNotifications.some((item) => item.id === openedInquiry.id)) {
+              void markInquiryRead(openedInquiry);
+            }
+          }}
+          onClose={() => setOpenedInquiry(null)}
+        />
       )}
       {bulkTarget&&<ConfirmDialog title="選択した申請を承認しますか？"
         description={`「${bulkTarget.title}」の ${bulkTarget.ids.length} 人を処理します。絞り込み条件は ${bulkTarget.scope} です。`}

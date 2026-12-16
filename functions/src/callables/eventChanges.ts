@@ -141,6 +141,12 @@ export const respondToEventChange = onCall(
       }
       if (
         choice === "decline" &&
+        !(result.event.get("startAt")?.toMillis() > Date.now())
+      ) {
+        throw new HttpsError("failed-precondition", "開催開始後は辞退できません。");
+      }
+      if (
+        choice === "decline" &&
         ["pending", "confirmed"].includes(application.status)
       ) {
         await releaseApplicationCapacity(tx, result.event.ref);

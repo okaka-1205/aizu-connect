@@ -1,3 +1,4 @@
+import { answerMatchesQuestion } from "../../lib/applicationForms";
 import { csvEscape, timestampMillis } from "../../lib/eventUtils";
 import type {
   AizuEvent,
@@ -86,58 +87,67 @@ export function participantReport(
   applications: EventApplication[],
   includePrivate = false,
 ) {
-  const questions = new Map(
+  const currentQuestions = new Map(
     (event.applicationQuestions ?? []).map((question) => [question.id, question]),
   );
-  // Unmatched historical columns have unknown sensitivity, so require opt-in.
-  const privateIds = new Set<string>();
-  const records = applications.map(application => {
+  const columns = new Map(Array.from(currentQuestions, ([id, question]) => [
+    id, { question, label: question.label, private: Boolean(question.containsSensitiveInfo) },
+  ]));
+  const records = applications.map((application) => {
     const answers = new Map<string, string>();
     for (const answer of application.answers ?? []) {
-      const id = answer.questionId;
-      if (!questions.has(id)) {
-        questions.set(id, {
-          id, label: answer.label, type: "text", required: false,
-          containsSensitiveInfo: true,
+      const current = currentQuestions.get(answer.questionId);
+      const matchesCurrent = current && answerMatchesQuestion(answer, current);
+      const historical =
+        !matchesCurrent || (answer.containsSensitiveInfo && !current?.containsSensitiveInfo);
+      const key = historical
+        ? JSON.stringify([answer.questionId, answer.label, answer.questionType, answer.questionOptions, !!answer.containsSensitiveInfo])
+        : answer.questionId;
+      if (!columns.has(key)) {
+        columns.set(key, {
+          question: {
+            id: key,
+            label: answer.label,
+            type: answer.questionType ?? (typeof answer.value === "boolean" ? "checkbox" : current?.type === "select" ? "select" : "text"),
+            options: answer.questionOptions,
+            required: false,
+          },
+          label: answer.label + "（変更前）",
+          private: true,
         });
       }
-      if (answer.containsSensitiveInfo || questions.get(id)?.label !== answer.label) {
-        privateIds.add(id);
-      }
-      answers.set(id, reportAnswers(answer.value));
+      answers.set(key, reportAnswers(answer.value));
     }
     return { application, answers };
   });
-  const columns = [...questions.values()].filter(question =>
-    includePrivate || (!question.containsSensitiveInfo && !privateIds.has(question.id)),
-  );
+  const visible = [...columns].filter(([, column]) => includePrivate || !column.private);
   const headers = [
     "イベント名", "開催日時", "定員", "申請数", "参加者名", "状態", "申請日時",
     "参加者メッセージ",
-    ...columns.map(question => columns.some(
-      item => item.id !== question.id && item.label === question.label,
-    ) ? `${question.label}（${question.id}）` : question.label),
+    ...visible.map(([key, column], index) => visible.some(
+      ([other, item]) => other !== key && item.label === column.label,
+    ) ? `${column.label}（列${index + 1}）` : column.label),
     ...(includePrivate ? ["必要な配慮", "緊急連絡先", "運営メモ"] : []),
   ];
-  const summary = columns
-    .filter(question => question.type === "select" || question.type === "checkbox")
-    .map(question => {
+  const summary = visible
+    .filter(([, { question }]) => question.type === "select" || question.type === "checkbox")
+    .map(([key, { question, label }]) => {
       const options = question.type === "checkbox" ? ["はい", "いいえ"] : question.options ?? [];
       const counts = new Map(options.map(option => [option, 0]));
       let unanswered = 0;
       for (const record of records) {
-        const value = record.answers.get(question.id);
+        const value = record.answers.get(key);
         if (!value) unanswered += 1;
         else counts.set(value, (counts.get(value) ?? 0) + 1);
       }
-      return {question, counts: [...counts], unanswered};
+      return {question: {...question, label}, counts: [...counts], unanswered};
     });
   const rows = records.map(({application, answers}) => [
     event.title, event.startAtLabel, event.capacity, event.applicantCount,
     application.studentName, applicationStatusLabel(application.status),
     application.createdAt?.toDate?.().toLocaleString("ja-JP", {timeZone:"Asia/Tokyo"}) ?? "",
     application.participantMessage ?? "",
-    ...columns.map(question => answers.get(question.id) ?? ""),
+    ...visible.map(([key]) => answers.get(key) ?? ""),
     ...(includePrivate ? [
       application.accessibilityNeeds ?? "",
       application.emergencyContact ?? "",

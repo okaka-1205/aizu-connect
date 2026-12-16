@@ -219,7 +219,7 @@ export function ActivityTab(props: {
                       </button>
                       {["pending","waitlisted","confirmed","attended"].includes(application.status)&&<EventContactButton eventId={application.eventId} label="お知らせ・個別相談"/>}
                     </div>
-                    <EventChange application={application}/>
+                    <EventChange application={application} startAt={schedule.startAt} />
                     {application.status === "confirmed" && (
                       <form
                         className="student-check-in"

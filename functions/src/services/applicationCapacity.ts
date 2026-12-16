@@ -72,7 +72,9 @@ export const releaseApplicationCapacity = async (
 ) => {
   const event = await transaction.get(eventRef);
   if (!event.exists || event.data()?.status === "cancelled") return;
-  const [next] = await readWaitingApplications(transaction, eventRef.id, 1);
+  const start = event.get("startAt")?.toMillis();
+  const [next] = start > Date.now() ?
+    await readWaitingApplications(transaction, eventRef.id, 1) : [];
   if (next) {
     promoteWaitingApplication(transaction, next);
   } else {
