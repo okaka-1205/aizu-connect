@@ -391,6 +391,36 @@ test.describe("emulator-backed role flows", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog",{name:"E2E ページングイベント 30"})).toBeHidden();
   });
+  test("#223 #224 displays and updates the saved notification channels", async ({ page }, testInfo) => {
+    const address = "verified@example.test";
+    let settings = {available:true,address,confirmed:false,cancelled:false};
+    await page.route("**/configureEventEmail", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const request = route.request().postDataJSON().data;
+      if (request.action === "save") {
+        expect(request.address).toBe(address);
+        settings = {...settings,confirmed:request.confirmed,cancelled:request.cancelled};
+      }
+      return route.fulfill({json:{result:settings}});
+    });
+    await login(page, studentEmail(testInfo.project.name));
+    await page.getByRole("navigation", {name:"メインナビゲーション"})
+      .getByRole("button", {name:"プロフィール"}).click();
+    await page.getByRole("button", {name:"通知設定",exact:true}).click();
+    const summary = page.getByRole("table");
+    const row = summary.getByRole("row").filter({has:page.getByRole("rowheader",{name:"参加確定",exact:true})});
+    await expect(row.getByRole("cell")).toHaveText(["オン","非対応","オフ"]);
+    await page.getByRole("checkbox", {name:"参加が確定したとき"}).check();
+    await expect(row.getByRole("cell")).toHaveText(["オン","非対応","オフ"]);
+    const save = page.getByRole("button", {name:"メール通知設定を保存"});
+    await save.click();
+    await expect(row.getByRole("cell")).toHaveText(["オン","非対応","オン"]);
+    await page.getByRole("checkbox", {name:"参加が確定したとき"}).uncheck();
+    await save.click();
+    await expect(row.getByRole("cell")).toHaveText(["オン","非対応","オフ"]);
+    await expectNoHorizontalOverflow(page);
+  });
+
   test("student can enter the product and navigate core tabs", async ({
     page,
   }, testInfo) => {

@@ -3,6 +3,8 @@ import { httpsCallable } from "firebase/functions";
 import { functions } from "../../lib/firebase";
 import { getFirebaseErrorMessage } from "../../lib/appLogic";
 
+import type { ChannelState, EmailSetting } from "./NotificationChannels";
+
 type Settings = {
   available: boolean;
   address: string | null;
@@ -13,7 +15,9 @@ const configure = httpsCallable<Record<string, unknown>, Settings>(
   functions, "configureEventEmail",
 );
 
-export function EventEmailSettings() {
+export function EventEmailSettings({ onChannelChange }: {
+  onChannelChange: (state: ChannelState<EmailSetting>) => void;
+}) {
   const [settings, setSettings] = useState<Settings>();
   const [draft, setDraft] = useState({ confirmed: false, cancelled: false });
   const [busy, setBusy] = useState(false);
@@ -31,6 +35,12 @@ export function EventEmailSettings() {
     });
     return () => { active = false; };
   }, [loadAttempt]);
+  useEffect(() => {
+    onChannelChange(!settings ? { state: error ? "取得できません" : "確認中" }
+      : !settings.available ? { state: "利用不可" }
+      : !settings.address ? { state: "メール認証が必要" }
+      : { state: "設定済み", enabled: { confirmed: settings.confirmed, cancelled: settings.cancelled } });
+  }, [settings, error, onChannelChange]);
   const changed = settings && (
     settings.confirmed !== draft.confirmed || settings.cancelled !== draft.cancelled
   );
