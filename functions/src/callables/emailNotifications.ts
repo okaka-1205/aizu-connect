@@ -167,7 +167,7 @@ export async function deliverEventEmail(
 export const dispatchEventEmail = onDocumentCreated({
   document: "notifications/{id}",
   region: "asia-northeast1",
-  secrets: [emailKey],
+  secrets: process.env.FUNCTIONS_EMULATOR === "true" ? [] : [emailKey],
   retry: true,
 }, async (event) => {
   const from = process.env.EVENT_EMAIL_FROM;
