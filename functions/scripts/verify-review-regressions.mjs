@@ -864,8 +864,80 @@ try {
     pollId: "followup-poll", title: "Original", deadline: Date.now() + 86400000,
     audience: "applicants", questions: [{label: "Original question", kind: "text"}],
   };
+  await check("#140 and #142 reject empty or changed poll recipients", async () => {
+    const eventId = "ux-review-poll-audience";
+    const call = (action, args = {}) => invoke("eventQuestionnaires", owner, {eventId, action, ...args});
+    const studentPath = `eventApplications/${eventId}_${student}`;
+    const deputyPath = `eventApplications/${eventId}_${deputy}`;
+    const candidate = {...poll, pollId: "audience-check", audience: "confirmed"};
+    await event(eventId, {status: "published"});
+    const empty = (await call("pollPreview")).confirmed;
+    assert.equal(empty.count, 0);
+    await assert.rejects(call("pollCreate", {...candidate, audienceRevision: empty.revision}),
+      (err) => err.code === "failed-precondition");
+
+    await write(studentPath, application(eventId, student, "confirmed"));
+    const first = (await call("pollPreview")).confirmed;
+    await write(studentPath, application(eventId, student, "pending"));
+    await write(deputyPath, application(eventId, deputy, "confirmed"));
+    const replacement = (await call("pollPreview")).confirmed;
+    assert.equal(first.count, 1);
+    assert.equal(replacement.count, 1);
+    await assert.rejects(call("pollCreate", {...candidate, audienceRevision: first.revision}),
+      (err) => err.code === "aborted");
+    assert.equal((await db.doc(`events/${eventId}/polls/${candidate.pollId}`).get()).exists, false);
+  });
+
+  await check("#146 recruitment follows are scoped to the organizer and revocable", async () => {
+    const eventId = "ux-review-recruitment-follow";
+    await event(eventId, {status: "published", startAt: Timestamp.fromMillis(Date.now() + 86400000)});
+    const call = (uid, action, args = {}) => invoke("eventQuestionnaires", uid, {eventId, action, ...args});
+    await call(deputy, "preferences", {enabled: false});
+    await call(deputy, "recruitmentFollow", {enabled: true});
+    await call(deputy, "recruitmentFollow", {enabled: true});
+    assert.deepEqual((await call(owner, "recruitmentFollowers")).targets, [deputy]);
+    await assert.rejects(call(student, "recruitmentFollowers"), {code: "permission-denied"});
+    await call(owner, "recruitmentSave", {targets: [deputy]});
+    assert.equal((await call(deputy, "recruitmentStatus")).eligible, true);
+    await call(deputy, "recruitmentFollow", {enabled: false});
+    assert.equal((await call(deputy, "recruitmentStatus")).eligible, false);
+    assert.deepEqual((await call(owner, "recruitmentFollowers")).targets, []);
+  });
+
+  await check("#147 and #151 pending polls and automatic reminders skip answered users", async () => {
+    const eventId = "ux-review-reminder";
+    const pollId = "scheduled";
+    const now = Date.now();
+    const scheduledAt = now + 120000;
+    await event(eventId, {status: "published"});
+    for (const uid of [student, deputy]) {
+      await write(`eventApplications/${eventId}_${uid}`, application(eventId, uid, "confirmed"));
+    }
+    const call = (uid, action, fields = {}) => invoke("eventQuestionnaires", uid, {eventId, pollId, action, ...fields});
+    const preview = await call(owner, "pollPreview");
+    await call(owner, "pollCreate", {
+      ...poll, pollId, deadline: now + 86400000, audienceRevision: preview.applicants.revision,
+    });
+    const pending = (uid) => call(uid, "pendingPolls", {eventIds:[eventId]});
+    assert.deepEqual((await pending(deputy)).map(p => p.id), [pollId]);
+    await call(student, "pollRespond", {answers: ["answered"]});
+    assert.deepEqual(await pending(student), []);
+    await call(owner, "pollSetReminder", {at: scheduledAt});
+    const {runPollReminders} = requireFunctions("./lib/callables/eventQuestionnaires.js");
+    await runPollReminders(Timestamp.fromMillis(scheduledAt - 1));
+    const results = () => db.collection("notifications").where("targetId", "==", eventId).get();
+    assert.equal((await results()).size, 2);
+    await runPollReminders(Timestamp.fromMillis(scheduledAt));
+    await runPollReminders(Timestamp.fromMillis(scheduledAt));
+    const reminders = (await results()).docs.filter(doc => doc.id.startsWith("poll_reminder_"));
+    assert.deepEqual(reminders.map(doc => doc.get("recipientId")), [deputy]);
+    assert.ok((await call(owner, "pollGet")).reminderSentAt);
+  });
+
   await check("#105 questionnaire retries compare all published content", async () => {
-    await questionnaire(owner, "pollCreate", poll);
+    await questionnaire(owner, "pollCreate", {
+      ...poll, audienceRevision: (await questionnaire(owner, "pollPreview")).applicants.revision,
+    });
     await questionnaire(owner, "pollCreate", poll);
     for (const patch of [
       {title: "New title"}, {audience: "confirmed"}, {deadline: poll.deadline + 1000},
@@ -875,7 +947,7 @@ try {
         (err) => err.code === "already-exists");
     }
     assert.equal((await questionnaire(owner, "pollGet", poll)).title, poll.title);
-    assert.equal((await db.collection("notifications").where("targetType", "==", "event_poll").get()).size, 1);
+    assert.equal((await db.collection("notifications").where("targetId", "==", questionnaireEvent).where("targetType", "==", "event_poll").get()).size, 1);
   });
 
   await check("#106 targeted poll opens directly and after a page with no eligible polls", async () => {
@@ -1308,6 +1380,7 @@ try {
         deadline: Date.now() + 3600000,
         audience: "applicants",
       };
+      input.audienceRevision = (await q(owner, "pollPreview")).applicants.revision;
       // Interrupt between notification batches, then resume after a reload.
       let attempts = 0;
       db.runTransaction = (...args) => {

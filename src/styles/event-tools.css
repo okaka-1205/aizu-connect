@@ -122,3 +122,60 @@
     min-height: 44px;
   }
 }
+
+.management-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 0.75rem;
+}
+
+.management-sections button {
+  min-height: 44px;
+  padding: 0.4rem 0.8rem;
+}
+
+.management-sections button[aria-pressed="true"] {
+  background: var(--brand);
+  color: white;
+}
+
+.applicant-card > [hidden] {
+  display: none;
+}
+
+.poll-response-rate progress {
+  width: min(100%, 18rem);
+  min-height: 1rem;
+}
+
+@media (max-width: 620px) {
+  .poll-submit-actions {
+    position: sticky;
+    bottom: env(safe-area-inset-bottom);
+    padding: 0.5rem;
+    background: var(--surface, white);
+  }
+
+  .poll-submit-actions button {
+    width: 100%;
+  }
+}
+
+.event-plan-form [hidden] {
+  display: none;
+}
+
+.quick-schedule-options > summary {
+  cursor: pointer;
+  margin-block: 0.5rem;
+}
+
+@media (max-width: 620px) {
+  .event-plan-form :is(.event-form-step-actions, .event-form-foot) {
+    position: sticky;
+    bottom: env(safe-area-inset-bottom);
+    background: var(--surface);
+    z-index: 1;
+  }
+}

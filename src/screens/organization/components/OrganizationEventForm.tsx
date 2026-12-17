@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Check, Eye, Loader2, Plus, X } from "lucide-react";
 import type { SetNotice } from "../../../types/domain";
 import type { OrganizationEventEditor } from "../hooks/useOrganizationEventEditor";
@@ -26,6 +27,8 @@ export function OrganizationEventForm({
     clearEventForm,
     createEvent,
   } = editor;
+  const [quickCreate, setQuickCreate] = useState(false);
+  const compact = quickCreate && !editingEventId;
   return (
     <section className="role-card event-form-card">
       <div className="role-card-head">
@@ -48,9 +51,12 @@ export function OrganizationEventForm({
       </div>
       <form
         ref={eventFormRef}
-        className="role-form event-plan-form"
+        className={`role-form event-plan-form${compact ? " quick-event-plan" : ""}`}
         onSubmit={(event) => void createEvent(event)}
         onInvalid={(event) => {
+          const enclosing = (event.target as HTMLElement).closest("details");
+          if (enclosing) enclosing.open = true;
+          if (compact) return;
           const section = (event.target as HTMLElement).closest<HTMLElement>(
             "[data-event-form-step]",
           );
@@ -58,7 +64,13 @@ export function OrganizationEventForm({
           if (step === 1 || step === 2 || step === 3) setEventFormStep(step);
         }}
       >
-        <nav className="event-form-progress" aria-label="企画作成の手順">
+        {!editingEventId && (
+          <button className="secondary-action" type="button" aria-pressed={compact}
+            onClick={() => setQuickCreate(value => !value)}>
+            {compact ? "手順を分けて入力" : "かんたん作成"}
+          </button>
+        )}
+        <nav hidden={compact} className="event-form-progress" aria-label="企画作成の手順">
           {["基本情報", "開催情報", "詳細・確認"].map((label, index) => {
             const step = (index + 1) as 1 | 2 | 3;
             return (
@@ -81,10 +93,10 @@ export function OrganizationEventForm({
             );
           })}
         </nav>
-        <EventBasicsFields editor={editor} setNotice={setNotice} />
-        <EventScheduleFields editor={editor} />
-        <EventAdvancedFields editor={editor} />
-        <div className="event-form-foot" hidden={eventFormStep !== 3}>
+        <EventBasicsFields editor={editor} quick={compact} setNotice={setNotice} />
+        <EventScheduleFields editor={editor} quick={compact} />
+        <EventAdvancedFields editor={editor} quick={compact} />
+        <div className="event-form-foot" hidden={!compact && eventFormStep !== 3}>
           <small className="draft-save-status" role="status">
             {editingEventId
               ? "変更内容は審査後に反映されます"

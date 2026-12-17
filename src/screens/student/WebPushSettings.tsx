@@ -104,6 +104,9 @@ export function WebPushSettings() {
   return (
     <section className="event-tool">
       <h3>ブラウザー通知</h3>
+      {available && !registered && (
+        <p>参加確定や開催中止などを、このアプリを開いていないときも受け取れます。「この端末でブラウザー通知を受け取る」を押し、ブラウザーで許可してください。後から設定する場合は、画面上部の通知からお知らせを確認できます。</p>
+      )}
       {!available ? (
         <p>この環境ではアプリ内で通知を確認できます。</p>
       ) : (

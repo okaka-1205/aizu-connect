@@ -7,8 +7,10 @@ import type { EventApplication } from "../../../types/domain";
 type Load<T> = { scope: string; value: T | "error" };
 
 // Never interpret an incomplete local cache (including an empty one) as zero.
-export function usePendingTotal(uid: string) {
-  const [state, setState] = useState<Load<number>>();
+type PendingApplications = { total: number; byEvent: { id: string; title: string; count: number }[] };
+
+export function usePendingApplications(uid: string) {
+  const [state, setState] = useState<Load<PendingApplications>>();
   useEffect(
     () =>
       onSnapshot(
@@ -18,15 +20,21 @@ export function usePendingTotal(uid: string) {
           where("status", "==", "pending"),
         ),
         { includeMetadataChanges: true },
-        (snapshot) =>
-          setState(
-            snapshot.metadata.fromCache
-              ? undefined
-              : {
-                  scope: uid,
-                  value: snapshot.size,
-                },
-          ),
+        (snapshot) => {
+          if (snapshot.metadata.fromCache) {
+            setState(undefined);
+            return;
+          }
+          const groups = new Map<string, PendingApplications["byEvent"][number]>();
+          for (const doc of snapshot.docs) {
+            const {eventId, eventTitle} = doc.data() as EventApplication;
+            if (!eventId) continue;
+            const group = groups.get(eventId);
+            if (group) group.count++;
+            else groups.set(eventId, {id: eventId, title: eventTitle, count: 1});
+          }
+          setState({scope: uid, value: {total: snapshot.size, byEvent: [...groups.values()]}});
+        },
         () => setState({ scope: uid, value: "error" }),
       ),
     [uid],

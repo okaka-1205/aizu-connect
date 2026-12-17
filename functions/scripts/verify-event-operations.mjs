@@ -107,7 +107,9 @@ await check("#77 invitations respect opt-in and response state", async () => {
 
 await check("#87 private additional poll supports multiple dates and an edited answer", async () => {
   const pollId=randomUUID();
+  const audiences=await withEvent(owner,"eventQuestionnaires",{action:"pollPreview"});
   await withEvent(owner,"eventQuestionnaires",{action:"pollCreate",pollId,title:"Test dates",
+    audienceRevision:audiences.confirmed.revision,
     deadline:future,audience:"confirmed",questions:[{label:"Possible dates",kind:"dates",options:["Wed","Fri"]}]});
   await waiting("eventQuestionnaires",{eventId,action:"pollAnswer",pollId},403);
   await withEvent(student,"eventQuestionnaires",{action:"pollRespond",pollId,answers:[["Wed","Fri"]]});

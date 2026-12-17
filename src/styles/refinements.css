@@ -4238,3 +4238,49 @@ input[type="file"]::file-selector-button {
     grid-column: auto;
   }
 }
+
+@media (max-width: 620px) {
+  .home-page .category-row {
+    flex-wrap: wrap;
+    overflow: visible;
+    mask-image: none;
+  }
+}
+
+.featured-content p {
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: white;
+}
+
+.home-page .featured-overlay {
+  background: linear-gradient(0deg, rgb(11 23 42 / 0.88), rgb(11 23 42 / 0.18));
+}
+
+.applicant-card .management-sections + div .event-tool {
+  max-width: 48rem;
+}
+
+.applicant-card :is(.participant-toolbar, .row-actions) {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.home-page :is(.event-meta, .event-card-foot) {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.applicant-card .management-next-action {
+  margin-block-end: 0.75rem;
+}
+
+.applicant-card .applicant-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr));
+}
+
+@media (min-width: 900px) {
+  .applicant-card .check-in-panel {
+    max-width: 40rem;
+  }
+}
