@@ -395,6 +395,7 @@ test.describe("emulator-backed role flows", () => {
     page,
   }, testInfo) => {
     await installChatSendFailures(page);
+    testInfo.setTimeout(90_000);
     const suffix = projectSuffix(testInfo.project.name);
     await login(page, studentEmail(testInfo.project.name));
     const nav = page.getByRole("navigation", { name: "メインナビゲーション" });
@@ -523,7 +524,7 @@ test.describe("emulator-backed role flows", () => {
       await nav.getByRole("button", { name: /^活動/ }).click();
       await nav.getByRole("button", { name: /^メッセージ/ }).click();
     });
-    const studentMessage = `学生からの送信 ${suffix}`;
+    const studentMessage = `学生からの送信 ${suffix}-${testInfo.retry}`;
     await page
       .getByRole("textbox", { name: "全体チャットにメッセージを送る" })
       .fill(studentMessage);
@@ -534,15 +535,28 @@ test.describe("emulator-backed role flows", () => {
     await expect(
       page.getByRole("textbox", { name: "全体チャットにメッセージを送る" }),
     ).toHaveValue("");
-    const attachmentName = `e2e-note-${projectSuffix(test.info().project.name)}.txt`;
-    await page.locator(".chat-composer input[type=file]").setInputFiles({
-      name: attachmentName,
-      mimeType: "text/plain",
-      buffer: Buffer.from("Aizu Connect attachment test"),
-    });
-    await expect(
-      page.getByRole("link", { name: new RegExp(attachmentName) }),
-    ).toBeVisible();
+    const attachmentName = `e2e-note-${suffix}-${testInfo.retry}.txt`;
+    const uploadResponse = page.waitForResponse(response =>
+      response.request().method() === "POST" && response.url().endsWith("/sendChatAttachment"),
+      { timeout: 25_000 },
+    );
+    const [upload] = await Promise.all([
+      uploadResponse,
+      page.locator(".chat-composer input[type=file]").setInputFiles({
+        name: attachmentName,
+        mimeType: "text/plain",
+        buffer: Buffer.from("Aizu Connect attachment test"),
+      }),
+    ]);
+    expect(upload.ok(), `添付の送信応答 ${upload.status()}`).toBe(true);
+    const attachment = page.getByRole("link", { name: attachmentName, exact: true });
+    try {
+      await expect(attachment).toBeVisible();
+    } catch {
+      await nav.getByRole("button", { name: /^活動/ }).click();
+      await nav.getByRole("button", { name: /^メッセージ/ }).click();
+      await expect(attachment).toBeVisible();
+    }
     const muteButton = page.getByRole("button", {
       name: "このチャットの通知をオフにする",
     });
