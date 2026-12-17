@@ -1,3 +1,4 @@
+import { OrganizerQuestionTemplates } from "./OrganizerQuestionTemplates";
 import { registrationNumber } from "../organization/organizationDashboardLogic";
 import { useEffect, useRef, useState } from "react";
 import { applicationStatusLabel } from "./applicationStatus";
@@ -681,6 +682,22 @@ export function EventQuestionnaires({
                   ))}
                 </div>
               </fieldset>
+              <OrganizerQuestionTemplates
+                kind="poll"
+                count={questions.filter(question => question.label.trim() || question.options.trim()).length}
+                questions={questions.map(question => ({
+                  ...question,
+                  options: question.options.split("\n").map(option => option.trim()).filter(Boolean),
+                }))}
+                apply={(saved, mode) => {
+                  const copies = saved.map(question => ({ ...question, options: question.options.join("\n") }));
+                  setConfirmation("");
+                  setQuestions(current => mode === "replace" ? copies : [
+                    ...current.filter(question => question.label.trim() || question.options.trim()),
+                    ...copies,
+                  ]);
+                }}
+              />
               {questions.map((q, i) => (
                 <fieldset key={i}>
                   <legend>質問 {i + 1}</legend>

@@ -1,3 +1,4 @@
+import { OrganizerQuestionTemplates } from "../../shared/OrganizerQuestionTemplates";
 import { questionOptionError } from "../../../lib/applicationForms";
 import { ChevronRight, FileText, Plus } from "lucide-react";
 import { Field } from "../../../components/Field";
@@ -131,6 +132,14 @@ export function EventBasicsFields({
               質問を追加
             </button>
           </div>
+          <OrganizerQuestionTemplates
+            kind="application"
+            questions={applicationQuestions}
+            apply={(saved, mode) => {
+              const copies = saved.map(question => ({ ...question, id: crypto.randomUUID() }));
+              setApplicationQuestions(current => mode === "replace" ? copies : [...current, ...copies]);
+            }}
+          />
           {applicationQuestions.map((question, index) => (
             <div className="application-question-row" key={question.id}>
               <input

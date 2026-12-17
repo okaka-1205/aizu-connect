@@ -1020,3 +1020,5 @@ export {
   manageEventStaff,
   updateEventParticipants,
 } from "./callables/eventStaff";
+
+export {manageQuestionTemplates} from "./callables/questionTemplates";

@@ -92,7 +92,7 @@ const restoreAnswers = (values: StoredAnswer[] | undefined) =>
  * @param {unknown} value The proposed questions.
  * @return {Question[]} The validated questions.
  */
-function prepareQuestions(value: unknown): Question[] {
+export function prepareQuestions(value: unknown): Question[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > 8) {
     return invalid();
   }

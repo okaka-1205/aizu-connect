@@ -391,6 +391,48 @@ test.describe("emulator-backed role flows", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog",{name:"E2E ページングイベント 30"})).toBeHidden();
   });
+  test("#226 reuses organizer question templates in both editors", async ({ page }, testInfo) => {
+    await login(page, organizationEmail(testInfo.project.name));
+    const nav = page.getByRole("navigation", {name:"企画管理メニュー"});
+    await nav.getByRole("button", {name:/^企画作成/}).click();
+    await page.getByRole("button", {name:"質問を追加",exact:true}).click();
+    await page.getByRole("textbox", {name:"申込質問1",exact:true}).fill("健康上の配慮");
+    await page.getByRole("checkbox", {name:/健康・障害等/}).check();
+    const panel = page.locator(".question-templates:visible");
+    await panel.getByText("保存した設問テンプレート", {exact:true}).click();
+    const name = panel.getByRole("textbox", {name:"テンプレート名"});
+    await name.fill(`申込 ${testInfo.retry}`);
+    await panel.getByRole("button", {name:"現在の設問を新規保存"}).click();
+    await expect(panel.getByRole("status")).toHaveText("テンプレートを保存しました。");
+    await panel.getByRole("button", {name:"現在の設問に追加"}).click();
+    await expect(page.getByRole("textbox", {name:"申込質問2",exact:true})).toHaveValue("健康上の配慮");
+    await expect(page.getByRole("checkbox", {name:/健康・障害等/}).last()).toBeChecked();
+    await panel.getByRole("button", {name:"現在の設問を置き換え"}).click();
+    await expect(page.getByRole("textbox", {name:"申込質問2",exact:true})).toHaveCount(0);
+
+    const title = `E2E 地域交流会 ${projectVariant(testInfo.project.name)}`;
+    await page.getByRole("button", {name:"ダッシュボードのホームへ戻る"}).click();
+    await nav.getByRole("button", {name:/^イベント/}).click();
+    await page.getByRole("textbox", {name:"企画したイベントを検索"}).fill(title);
+    await page.getByRole("button", {name:new RegExp(escapeRegExp(title)+" .* 公開中")}).click();
+    await page.getByRole("navigation", {name:"イベント管理"}).getByRole("button", {name:"回答",exact:true}).click();
+    const polls = page.getByRole("region", {name:"募集案内と追加アンケート"});
+    await polls.getByText("追加アンケートを作成", {exact:true}).click();
+    await polls.getByRole("textbox", {name:"設問",exact:true}).fill("参加可能な日");
+    await polls.getByRole("textbox", {name:/^選択肢/}).fill("月曜日\n水曜日");
+    await panel.getByText("保存した設問テンプレート", {exact:true}).click();
+    await name.fill(`日程 ${testInfo.retry}`);
+    await panel.getByRole("button", {name:"現在の設問を新規保存"}).click();
+    await expect(panel.getByRole("status")).toHaveText("テンプレートを保存しました。");
+    await polls.getByRole("textbox", {name:"設問",exact:true}).fill("編集中の設問");
+    await panel.getByRole("button", {name:"現在の設問を置き換え"}).click();
+    await expect(polls.getByRole("textbox", {name:"設問",exact:true})).toHaveValue("参加可能な日");
+    await expect(polls.getByRole("textbox", {name:/^選択肢/})).toHaveValue("月曜日\n水曜日");
+    page.once("dialog", dialog => dialog.accept());
+    await panel.getByRole("button", {name:"テンプレートを削除"}).click();
+    await expect(panel.getByRole("status")).toHaveText("テンプレートを削除しました。");
+  });
+
   test("#223 #224 displays and updates the saved notification channels", async ({ page }, testInfo) => {
     const address = "verified@example.test";
     let settings = {available:true,address,confirmed:false,cancelled:false};
