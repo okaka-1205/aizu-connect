@@ -1,8 +1,9 @@
+import { PastAttendeePicker } from "./PastAttendeePicker";
 import { OrganizerQuestionTemplates } from "./OrganizerQuestionTemplates";
 import { registrationNumber } from "../organization/organizationDashboardLogic";
 import { useEffect, useRef, useState } from "react";
 import { applicationStatusLabel } from "./applicationStatus";
-import type { EventApplication } from "../../types/domain";
+import type { AizuEvent, EventApplication } from "../../types/domain";
 import { createPortal } from "react-dom";
 import { useDialogAccessibility } from "../../hooks/useDialogAccessibility";
 import { httpsCallable } from "firebase/functions";
@@ -186,7 +187,7 @@ export function EventQuestionnaires({
 }: {
   eventId: string;
   owner?: boolean;
-  previous?: { id: string; title: string }[];
+  previous?: Pick<AizuEvent, "id" | "title" | "startAt" | "endAt">[];
   selectedId?: string;
   selectionVisit?: number;
 }) {
@@ -445,6 +446,8 @@ export function EventQuestionnaires({
             return `${imported.length}人のIDを取り込みました。${available.length > capacity || result.next ?
               "未取込の希望者がいます。対象を分けて確認してください。" : "対象を確認して保存してください。"}`;
           }, false)}>次回案内を希望した人を取り込む</button>
+          <PastAttendeePicker eventId={eventId} events={previous} targets={targets}
+            disabled={busy || !settings?.open} onAdd={setTargetDraft}/>
           <label>
             募集案内用ID（1行に1人、100人まで）
             <textarea

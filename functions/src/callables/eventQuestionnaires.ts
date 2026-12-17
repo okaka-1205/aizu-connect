@@ -352,6 +352,43 @@ async function manageRecruitment(
     tx.set(ref.collection("declined").doc(uid), {studentId: uid, at: stamp()});
     return {ok: true};
   }
+  if (action === "recruitmentPastAttendees") {
+    if (!open) return deny();
+    const sourceId = requiredDocumentId(input.sourceId);
+    const source = await readLiveEvent(tx, sourceId);
+    if (sourceId === eventId || source?.get("createdBy") !== uid) {
+      return deny();
+    }
+    const end = (source.get("endAt") ?? source.get("startAt"))?.toMillis();
+    if (!Number.isFinite(end) || end > Date.now()) {
+      throw new HttpsError(
+        "failed-precondition", "開催が終了した企画を選んでください。",
+      );
+    }
+    let query = db.collection("eventApplications")
+      .where("eventId", "==", sourceId)
+      .orderBy(FieldPath.documentId()).limit(51)
+      .select("status", "studentId", "organizationId", "studentName");
+    if (input.after) query = query.startAfter(requiredDocumentId(input.after));
+    const result = await tx.get(query);
+    const page = result.docs.slice(0, 50);
+    const candidates = new Map<string, string>();
+    for (const document of page) {
+      const id = document.get("studentId");
+      if (document.get("status") === "attended" &&
+        document.get("organizationId") === uid &&
+        typeof id === "string" && id && !id.includes("/") && id !== uid) {
+        candidates.set(id, String(document.get("studentName") ?? "学生"));
+      }
+    }
+    const ids = await consentingStudents(tx, [...candidates.keys()], uid);
+    return {
+      sourceId,
+      candidates: ids.map((id) => ({id, name: candidates.get(id)})),
+      excluded: page.length - ids.length,
+      next: result.size > 50 ? page[page.length - 1].id : null,
+    };
+  }
   if (action === "recruitmentFollowers") {
     if (!open) return deny();
     let query = db.collection("recruitmentFollowers")

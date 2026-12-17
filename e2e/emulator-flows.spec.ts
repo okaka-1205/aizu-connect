@@ -391,6 +391,62 @@ test.describe("emulator-backed role flows", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog",{name:"E2E ページングイベント 30"})).toBeHidden();
   });
+  test("#227 previews opted-in attendees and discards a late response from the prior source", async ({page}, testInfo) => {
+    const suffix = projectSuffix(testInfo.project.name);
+    const title = `E2E 地域交流会 ${projectVariant(testInfo.project.name)}`;
+    const {fields} = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
+    const toStamp = (delta: number) => ({timestampValue:new Date(Date.now() + delta).toISOString()});
+    const sourceA = `past-a-${suffix}`;
+    const sourceB = `past-b-${suffix}`;
+    for (const sourceId of [sourceA, sourceB]) {
+      await writeFirestoreDocument(`events/${sourceId}`, {
+        ...fields,title:{stringValue:sourceId},createdAt:toStamp(0),
+        startAt:toStamp(-172_800_000),endAt:toStamp(-86_400_000),
+      });
+    }
+    const deferred = Promise.withResolvers<void>();
+    let started = false;
+    await page.route("**/eventQuestionnaires", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const request = route.request().postDataJSON().data;
+      if (request.action !== "recruitmentPastAttendees") return route.continue();
+      if (request.sourceId === sourceA) {
+        started = true;
+        await deferred.promise;
+      }
+      return route.fulfill({json:{result:{
+        sourceId:request.sourceId, next:null, excluded:2,
+        candidates:request.sourceId === sourceA ? [{name:"古い参照元",id:"old"}]
+          : [{name:"重複する学生",id:"existing"},{name:"追加する学生",id:"new"}],
+      }}});
+    });
+    await login(page, organizationEmail(testInfo.project.name));
+    await page.getByRole("button", {name:/^イベント/}).click();
+    await page.getByRole("textbox", {name:"企画したイベントを検索"}).fill(title);
+    await page.getByRole("button", {name:new RegExp(escapeRegExp(title)+" .* 公開中")}).click();
+    await page.getByRole("navigation", {name:"イベント管理"}).getByRole("button", {name:"回答",exact:true}).click();
+    await page.getByText("募集対象と未回答者への案内", {exact:true}).click();
+    await page.getByText("過去の出席者から追加", {exact:true}).click();
+    const source = page.getByRole("combobox", {name:"出席者の参照元"});
+    await source.selectOption(sourceA);
+    await page.getByRole("button", {name:"出席者候補を読み込む"}).click();
+    await expect.poll(() => started).toBe(true);
+    await source.selectOption(sourceB);
+    await page.getByRole("button", {name:"出席者候補を読み込む"}).click();
+    deferred.resolve();
+    await expect(page.getByRole("checkbox", {name:/古い参照元/})).toHaveCount(0);
+    const input = page.getByRole("textbox", {name:/募集案内用ID/});
+    await input.fill(["existing", ...Array.from({length:99},(_, i) => "id-" + i)].join("\n"));
+    await expect(page.getByRole("checkbox", {name:/重複する学生/})).toBeDisabled();
+    await page.getByRole("checkbox", {name:/追加する学生/}).check();
+    const add = page.getByRole("button", {name:"選んだ人を募集対象に追加"});
+    await expect(add).toBeDisabled();
+    await expect(page.getByText(/除外 2件・名簿と重複 1人/)).toBeVisible();
+    await input.fill("existing");
+    await add.click();
+    await expect(input).toHaveValue("existing\nnew");
+  });
+
   test("#226 reuses organizer question templates in both editors", async ({ page }, testInfo) => {
     await login(page, organizationEmail(testInfo.project.name));
     const nav = page.getByRole("navigation", {name:"企画管理メニュー"});
