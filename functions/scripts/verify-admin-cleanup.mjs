@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { getFirestore } from "firebase-admin/firestore";
+import { FieldPath, getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 
 if (
@@ -40,7 +40,21 @@ const findCompletedOperation = async (action, targetId) => {
 for (const variant of ["desktop", "mobile", "tablet", "firefox", "webkit"]) {
   const userId = `admin-delete-user-${variant}`;
   const eventId = `admin-delete-event-${variant}`;
-  const reportedEventId = `admin-reported-event-${variant}`;
+  const reportPrefix = `admin-delete-report-${variant}`;
+  const reports = await db.collection("reports").orderBy(FieldPath.documentId())
+    .startAt(reportPrefix).endAt(reportPrefix + "\uf8ff").get();
+  const candidates = reports.docs.filter(report => report.get("status") === "resolved");
+  let eventOperation;
+  let reportedEventId;
+  for (const report of candidates) {
+    const suffix = report.id.slice("admin-delete-report-".length);
+    const directOperation = await findCompletedOperation("delete_event", `admin-direct-event-${suffix}`);
+    if (!directOperation) continue;
+    reportedEventId = report.get("targetId");
+    eventOperation = await findCompletedOperation("delete_event", reportedEventId);
+    if (eventOperation) break;
+  }
+  assert.ok(reportedEventId && eventOperation, `No completed event deletion pair for ${variant}`);
   const roomId = `${eventId}_${userId}`;
 
   assert.equal((await db.doc(`users/${userId}`).get()).exists, false);
@@ -64,21 +78,12 @@ for (const variant of ["desktop", "mobile", "tablet", "firefox", "webkit"]) {
     .get();
   assert.equal(remainingSavedEvents.size, 0);
 
-  const deletionReport = await db
-    .doc(`reports/admin-delete-report-${variant}`)
-    .get();
-  assert.equal(deletionReport.data()?.status, "resolved");
-
   const anonymizedReport = await db
     .doc(`reports/admin-user-report-${variant}`)
     .get();
   assert.equal(anonymizedReport.data()?.reporterId, "deleted_user");
   assert.ok(anonymizedReport.data()?.reporterDeletedAt);
 
-  const eventOperation = await findCompletedOperation(
-    "delete_event",
-    reportedEventId,
-  );
   const userOperation = await findCompletedOperation("delete_user", userId);
   assert.ok(eventOperation);
   assert.ok(userOperation);

@@ -18,6 +18,43 @@ const countsAsApplicant = [
   "attended",
   "absent",
 ];
+const canReadPoll = (audience: string, status: string) =>
+  audience === "confirmed" ?
+    ["confirmed", "attended"].includes(status) :
+    countsAsApplicant.includes(status);
+
+/**
+ * Checks whether a queued poll notification is still relevant at delivery.
+ * @param {FirebaseFirestore.Transaction} tx Notification claim transaction.
+ * @param {unknown} eventId Event ID stored on the notification.
+ * @param {unknown} pollId Poll ID stored on the notification.
+ * @param {string} uid Recipient of the notification.
+ * @return {Promise<boolean>} Whether the current poll still needs a response.
+ */
+export async function canReceivePollPush(
+  tx: FirebaseFirestore.Transaction, eventId: unknown, pollId: unknown,
+  uid: string,
+): Promise<boolean> {
+  if (typeof eventId !== "string" || typeof pollId !== "string" ||
+      !eventId || !pollId || eventId.includes("/") || pollId.includes("/")) {
+    return false;
+  }
+  const poll = db.doc(`events/${eventId}/polls/${pollId}`);
+  const [event, [current, application, response]] = await Promise.all([
+    readLiveEvent(tx, eventId, "published"),
+    tx.getAll(
+      poll,
+      db.doc(`eventApplications/${eventId}_${uid}`),
+      poll.collection("pollResponses").doc(uid),
+    ),
+  ]);
+  return Boolean(event && current.exists &&
+    current.get("deadline")?.toMillis() > Date.now() &&
+    !response.exists && application.get("studentId") === uid &&
+    application.get("eventId") === eventId &&
+    canReadPoll(current.get("audience"), application.get("status")));
+}
+
 const stamp = () => FieldValue.serverTimestamp();
 const invalid = (): never => {
   throw new HttpsError(
@@ -449,18 +486,14 @@ async function managePoll(
     application?.studentId === uid && application.eventId === eventId ?
       application.status :
       "";
-  const canRead = (audience: string, status: string) =>
-    audience === "confirmed" ?
-      ["confirmed", "attended"].includes(status) :
-      countsAsApplicant.includes(status);
   const audienceRevision = (apps: Application[]) => createHash("sha256")
     .update(JSON.stringify(apps.map((app) => app.uid).sort()))
     .digest("hex");
   if (input.action === "pollPreview") {
     if (!owner) return deny();
     const apps = await roster(tx, eventId);
-    const confirmed = apps.filter((a) => canRead("confirmed", a.status));
-    const applicants = apps.filter((a) => canRead("applicants", a.status));
+    const confirmed = apps.filter((a) => canReadPoll("confirmed", a.status));
+    const applicants = apps.filter((a) => canReadPoll("applicants", a.status));
     return {
       confirmed: {
         count: confirmed.length, revision: audienceRevision(confirmed),
@@ -486,7 +519,7 @@ async function managePoll(
     const page = polls.docs.slice(0, 20);
     const items = await Promise.all(page.map(async (poll) => {
       const eligible = new Set(members
-        .filter((app) => canRead(poll.get("audience"), app.status))
+        .filter((app) => canReadPoll(poll.get("audience"), app.status))
         .map((app) => app.uid));
       const answers = await tx.get(
         poll.ref.collection("pollResponses").select(),
@@ -526,7 +559,7 @@ async function managePoll(
       collection.orderBy("createdAt", "desc").limit(50),
     );
     return list.docs
-      .filter((doc) => owner || canRead(doc.get("audience"), currentStatus))
+      .filter((doc) => owner || canReadPoll(doc.get("audience"), currentStatus))
       .map(toPoll);
   }
   if (input.action === "pollPage") {
@@ -545,7 +578,8 @@ async function managePoll(
     const list = await tx.get(query);
     return {
       polls: list.docs.slice(0, 50)
-        .filter((doc) => owner || canRead(doc.get("audience"), currentStatus))
+        .filter((doc) =>
+          owner || canReadPoll(doc.get("audience"), currentStatus))
         .map(toPoll),
       next: list.size > 50 ? list.docs[49].id : null,
     };
@@ -595,7 +629,7 @@ async function managePoll(
     }
     if (deadline <= Date.now()) return invalid();
     const targets = (await roster(tx, eventId)).filter((app) =>
-      canRead(audience, app.status),
+      canReadPoll(audience, app.status),
     );
     if (!targets.length) {
       throw new HttpsError(
@@ -618,7 +652,7 @@ async function managePoll(
     return delivery(targets);
   }
   const poll = current.data();
-  if (!poll || (!owner && !canRead(poll.audience, currentStatus))) {
+  if (!poll || (!owner && !canReadPoll(poll.audience, currentStatus))) {
     return deny();
   }
   if (input.action === "pollGet") return toPoll(current);
@@ -700,7 +734,7 @@ async function managePoll(
     roster(tx, eventId),
     tx.get(responses),
   ]);
-  const active = all.filter((a) => canRead(poll.audience, a.status));
+  const active = all.filter((a) => canReadPoll(poll.audience, a.status));
   const data = new Map(
     submitted.docs.map((d) => [
       d.id,
@@ -883,18 +917,18 @@ const deliverPoll = async ({
       ]);
       const completed: string[] = [];
       let count = 0;
-      const statuses = current.get("audience") === "confirmed" ?
-        ["confirmed", "attended"] : countsAsApplicant;
+      const audience = current.get("audience");
       ids.forEach((uid, i) => {
         if (processed.has(recipientKeys[i]) || answers[i].exists ||
           apps[i].get("studentId") !== uid ||
           apps[i].get("eventId") !== eventId ||
-          !statuses.includes(apps[i].get("status"))) return;
+          !canReadPoll(audience, apps[i].get("status"))) return;
         if (queued) completed.push(recipientKeys[i]);
         if (previous[i].exists) return;
         tx.create(paths[i], {
           recipientId: uid, targetId: eventId, targetType: "event_poll",
           noticeId: pollId, type: "event_poll",
+          pollDelivery: day ? "reminder" : "initial",
           title: day ? "未回答のアンケートがあります" : "イベントの追加アンケート",
           body: "アプリ内で内容をご確認ください。",
           isRead: false, createdAt: stamp(),

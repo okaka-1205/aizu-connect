@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
 import {FieldValue, Timestamp} from "firebase-admin/firestore";
-import {getMessaging} from "firebase-admin/messaging";
+import {getMessaging, type Message} from "firebase-admin/messaging";
 import {onDocumentCreated} from "firebase-functions/v2/firestore";
 import {onCall, HttpsError} from "firebase-functions/v2/https";
 import {
@@ -11,12 +11,18 @@ import {
 import {db} from "../lib/firebaseAdmin";
 import {canReceiveNotice} from "../services/eventContacts";
 
-const kinds = ["confirmed", "cancelled", "important"] as const;
+import {canReceivePollPush} from "./eventQuestionnaires";
+
+const originalKinds = ["confirmed", "cancelled", "important"] as const;
+const pollKinds = ["pollInitial", "pollReminder"] as const;
+const kinds = [...originalKinds, ...pollKinds] as const;
 type Kind = (typeof kinds)[number];
 const titles = {
   confirmed: "参加が確定しました",
   cancelled: "イベントが中止になりました",
   important: "主催者から重要連絡が届きました",
+  pollInitial: "イベントの追加アンケートが届きました",
+  pollReminder: "未回答のアンケートがあります",
 };
 /**
  * Filters in-app notification types accepted for Web Push.
@@ -28,6 +34,10 @@ export function externalNotificationKind(
 ): Kind | null {
   if (item.type === "event_cancelled") return "cancelled";
   if (item.type === "important_notice") return "important";
+  if (item.type === "event_poll" && item.targetType === "event_poll") {
+    if (item.pollDelivery === "initial") return "pollInitial";
+    if (item.pollDelivery === "reminder") return "pollReminder";
+  }
   return item.type === "application_updated" &&
     item.applicationStatus === "confirmed" ?
     "confirmed" :
@@ -63,11 +73,16 @@ export const configureWebPush = onCall(activeCallableOptions, (request) => {
       if (snapshot.get("uid") === uid) tx.delete(device);
       return {registered: false};
     }
-    const validPreferences = kinds.every(
+    const validPreferences = originalKinds.every(
       (kind) => typeof preferences?.[kind] === "boolean",
+    ) && pollKinds.every((kind) =>
+      preferences?.[kind] === undefined ||
+      typeof preferences[kind] === "boolean",
     );
-    const newPreferences = () =>
-      Object.fromEntries(kinds.map((kind) => [kind, preferences[kind]]));
+    const newPreferences = () => Object.fromEntries(
+      kinds.filter((kind) => preferences[kind] !== undefined)
+        .map((kind) => [kind, preferences[kind]]),
+    );
     if (action === "savePreferences") {
       if (!validPreferences) {
         throw new HttpsError("invalid-argument", "通知設定を確認してください。");
@@ -76,13 +91,20 @@ export const configureWebPush = onCall(activeCallableOptions, (request) => {
         throw new HttpsError("failed-precondition", "この端末を登録し直してください。");
       }
       const base = request.data?.base;
-      if (!kinds.every((kind) => typeof base?.[kind] === "boolean")) {
+      if (!originalKinds.every((kind) => typeof base?.[kind] === "boolean") ||
+        !pollKinds.every((kind) => (preferences[kind] === undefined &&
+          base[kind] === undefined) ||
+          (typeof preferences[kind] === "boolean" &&
+          typeof base[kind] === "boolean"))) {
         throw new HttpsError("aborted", "設定を再読み込みしてください。");
       }
-      const value = Object.fromEntries(kinds.map((kind) => [
-        kind, preferences[kind] === base[kind] ?
-          previous.get(kind) ?? base[kind] : preferences[kind],
-      ]));
+      const value = Object.fromEntries(kinds.flatMap((kind) => {
+        const edit = preferences[kind];
+        const current = previous.get(kind);
+        const effective = edit === undefined || edit === base[kind] ?
+          current ?? base[kind] : edit;
+        return effective === undefined ? [] : [[kind, effective]];
+      }));
       tx.set(pref, value);
       return {registered: true, preferences: value};
     }
@@ -131,6 +153,131 @@ export const configureWebPush = onCall(activeCallableOptions, (request) => {
   });
 });
 
+/**
+ * Delivers an in-app notification to opted-in devices.
+ * @param {FirebaseFirestore.DocumentSnapshot} notification Notification.
+ * @param {Function} send Sends a message through the current FCM transport.
+ * @return {Promise<void>} Delivery and receipt processing.
+ */
+export async function deliverWebPush(
+  notification: FirebaseFirestore.DocumentSnapshot,
+  send: (message: Message) => Promise<unknown>,
+) {
+  const item = notification.data();
+  const kind = item && externalNotificationKind(item);
+  if (!item || !kind || typeof item.recipientId !== "string") return;
+  const uid = item.recipientId;
+  const devices = await db
+    .collection("pushDevices")
+    .where("uid", "==", uid)
+    .limit(10)
+    .get();
+  const origin =
+    process.env.WEB_PUSH_APP_ORIGIN ??
+    "https://aizu-connect-prod.web.app";
+  const url = new URL("/", origin);
+  if (url.protocol !== "https:") {
+    throw new Error("HTTPS Web Push origin required");
+  }
+  url.searchParams.set("push", notification.id);
+  for (const device of devices.docs) {
+    if (
+      kind === "important" &&
+      !(await canReceiveNotice(
+        item.targetId,
+        item.noticeId,
+        uid,
+        item.reminder === true,
+      ))
+    ) {
+      continue;
+    }
+    const delivery = db.doc(
+      `pushReceipts/${hash(notification.id + "_" + device.id)}`,
+    );
+    const token = await db.runTransaction(async (tx) => {
+      const [done, account, pref, registered, currentNotice] =
+        await tx.getAll(
+          delivery,
+          db.doc(`users/${uid}`),
+          db.doc(`users/${uid}/webPush/preferences`),
+          device.ref,
+          notification.ref,
+        );
+      if (
+        done.exists ||
+        currentNotice.get("isRead") !== false ||
+        account.get("status") !== "active" ||
+        pref.get(kind) !== true ||
+        registered.get("uid") !== uid
+      ) {
+        return null;
+      }
+      if (kind === "pollInitial" || kind === "pollReminder") {
+        const eligible = await canReceivePollPush(
+          tx, item.targetId, item.noticeId, uid,
+        );
+        if (!eligible) {
+          return null;
+        }
+      } else if (kind !== "important") {
+        const application = (
+          await tx.get(db.doc(`eventApplications/${item.targetId}`))
+        ).data();
+        if (!application || application.studentId !== uid) return null;
+        const event = (
+          await tx.get(db.doc(`events/${application.eventId}`))
+        ).data();
+        if (
+          kind === "confirmed" &&
+          (application.status !== "confirmed" ||
+            event?.status !== "published" ||
+            (await tx.get(db.doc(`notificationPreferences/${uid}`))).get(
+              "applicationUpdates",
+            ) === false)
+        ) {
+          return null;
+        }
+        if (kind === "cancelled" && event?.status !== "cancelled") {
+          return null;
+        }
+      }
+      tx.create(delivery, {
+        state: "claimed",
+        uid,
+        expiresAt: Timestamp.fromMillis(Date.now() + 7 * 86400_000),
+      });
+      return String(registered.get("token"));
+    });
+    if (!token) continue;
+    try {
+      await send({
+        token,
+        data: {title: titles[kind], url: url.href, tag: notification.id},
+        webpush: {headers: {TTL: "3600"}},
+      });
+      await delivery.update({state: "sent"});
+    } catch (error) {
+      const code = (error as {code?: string}).code;
+      if (
+        code === "messaging/registration-token-not-registered" ||
+        code === "messaging/invalid-registration-token"
+      ) {
+        await db.runTransaction(async (tx) => {
+          if ((await tx.get(device.ref)).get("token") === token) {
+            tx.delete(device.ref);
+          }
+          tx.update(delivery, {state: "expired"});
+        });
+      } else {
+        // FCM may have accepted the interrupted request. Avoid duplicates.
+        // for the same device and leave the in-app notification available.
+        await delivery.update({state: "unconfirmed"});
+      }
+    }
+  }
+}
+
 export const dispatchWebPush = onDocumentCreated(
   {
     document: "notifications/{id}",
@@ -146,111 +293,10 @@ export const dispatchWebPush = onDocumentCreated(
     ) {
       return;
     }
-    const item = event.data?.data();
-    const kind = item && externalNotificationKind(item);
-    if (!item || !kind || typeof item.recipientId !== "string") return;
-    const uid = item.recipientId;
-    const devices = await db
-      .collection("pushDevices")
-      .where("uid", "==", uid)
-      .limit(10)
-      .get();
-    const origin =
-      process.env.WEB_PUSH_APP_ORIGIN ??
-      "https://aizu-connect-prod.web.app";
-    const url = new URL("/", origin);
-    if (url.protocol !== "https:") {
-      throw new Error("HTTPS Web Push origin required");
-    }
-    url.searchParams.set("push", event.params.id);
-    for (const device of devices.docs) {
-      if (
-        kind === "important" &&
-        !(await canReceiveNotice(
-          item.targetId,
-          item.noticeId,
-          uid,
-          item.reminder === true,
-        ))
-      ) {
-        continue;
-      }
-      const delivery = db.doc(
-        `pushReceipts/${hash(event.params.id + "_" + device.id)}`,
+    if (event.data) {
+      await deliverWebPush(
+        event.data, (message) => getMessaging().send(message),
       );
-      const token = await db.runTransaction(async (tx) => {
-        const [done, account, pref, registered, notification] =
-          await tx.getAll(
-            delivery,
-            db.doc(`users/${uid}`),
-            db.doc(`users/${uid}/webPush/preferences`),
-            device.ref,
-            event.data!.ref,
-          );
-        if (
-          done.exists ||
-          notification.get("isRead") !== false ||
-          account.get("status") !== "active" ||
-          pref.get(kind) !== true ||
-          registered.get("uid") !== uid
-        ) {
-          return null;
-        }
-        if (kind !== "important") {
-          const application = (
-            await tx.get(db.doc(`eventApplications/${item.targetId}`))
-          ).data();
-          if (!application || application.studentId !== uid) return null;
-          const event = (
-            await tx.get(db.doc(`events/${application.eventId}`))
-          ).data();
-          if (
-            kind === "confirmed" &&
-            (application.status !== "confirmed" ||
-              event?.status !== "published" ||
-              (await tx.get(db.doc(`notificationPreferences/${uid}`))).get(
-                "applicationUpdates",
-              ) === false)
-          ) {
-            return null;
-          }
-          if (kind === "cancelled" && event?.status !== "cancelled") {
-            return null;
-          }
-        }
-        tx.create(delivery, {
-          state: "claimed",
-          uid,
-          expiresAt: Timestamp.fromMillis(Date.now() + 7 * 86400_000),
-        });
-        return String(registered.get("token"));
-      });
-      if (!token) continue;
-      try {
-        await getMessaging().send({
-          token,
-          data: {title: titles[kind], url: url.href, tag: event.params.id},
-          webpush: {headers: {TTL: "3600"}},
-        });
-        await delivery.update({state: "sent"});
-      } catch (error) {
-        const code = (error as {code?: string}).code;
-        if (
-          code === "messaging/registration-token-not-registered" ||
-          code === "messaging/invalid-registration-token"
-        ) {
-          await db.runTransaction(async (tx) => {
-            if ((await tx.get(device.ref)).get("token") === token) {
-              tx.delete(device.ref);
-            }
-            tx.update(delivery, {state: "expired"});
-          });
-        } else {
-          // FCM may have accepted the interrupted request. Avoid duplicates.
-          // for the same device and leave the in-app notification available.
-          await delivery.update({state: "unconfirmed"});
-        }
-      }
     }
   },
 );
