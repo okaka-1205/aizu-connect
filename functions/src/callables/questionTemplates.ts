@@ -55,7 +55,10 @@ export const manageQuestionTemplates = onCall(activeCallableOptions, (req) => {
         "resource-exhausted", "テンプレートは各種類30件まで保存できます。",
       );
     }
-    if (saved.docs.some((doc) => doc.id !== ref.id && doc.get("name") === name)) {
+    const duplicate = saved.docs.some((doc) =>
+      doc.id !== ref.id && doc.get("name") === name,
+    );
+    if (duplicate) {
       throw new HttpsError(
         "already-exists", "同じ名前のテンプレートがあります。",
       );
