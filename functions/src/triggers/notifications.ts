@@ -13,6 +13,8 @@ import {
   notificationEnabled,
 } from "../services/notifications";
 import {db} from "../lib/firebaseAdmin";
+import {deliverEventChange} from "../callables/eventChanges";
+import {fillAvailableCapacity} from "../services/applicationCapacity";
 import {processApplicationUpdate} from "../services/applicationUpdates";
 import {
   isLiveResource,
@@ -100,6 +102,23 @@ export const notifyEventPublished = onDocumentUpdated(
     }
 
     const isRestoration = before.status === "unpublished";
+    if (isRestoration) {
+      await fillAvailableCapacity(event.params.eventId);
+      const roster = await db.collection("eventApplications")
+        .where("eventId", "==", event.params.eventId).select().get();
+      for (let i = 0; i < roster.size; i += 12) {
+        await Promise.all(roster.docs.slice(i, i + 12).map((row) =>
+          processUnavailableApplication(
+            row.id, event.params.eventId, "published", after.publicationCycle,
+          )));
+      }
+      // Replay deferred changes. Each recipient has a deterministic receipt.
+      const changes = await db.collection("eventChanges")
+        .where("eventId", "==", event.params.eventId).get();
+      for (const change of changes.docs) {
+        await deliverEventChange(change.id, change.data());
+      }
+    }
     if (!isRestoration) {
       await createNotificationOnce(
         `notifications/event_published_${event.params.eventId}`,
@@ -257,6 +276,7 @@ export const notifyEventUnavailable = onDocumentUpdated(
             application.id,
             event.params.eventId,
             after.status,
+            after.publicationCycle,
           ),
         ),
       );

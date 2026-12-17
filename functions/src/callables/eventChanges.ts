@@ -25,24 +25,30 @@ export const syncApprovedEventChange = onDocumentCreated(
   async (message) => {
     const change = message.data?.data();
     if (!change) return;
-    const changeId = message.params.changeId;
-    if (change.fillWaitlist === true) {
-      await fillAvailableCapacity(change.eventId);
-    }
-    const applications = await db
-      .collection("eventApplications")
-      .where("eventId", "==", change.eventId)
-      .select()
-      .get();
-    for (let offset = 0; offset < applications.size; offset += 12) {
-      await Promise.all(
-        applications.docs.slice(offset, offset + 12).map((application) =>
-          db.runTransaction(async (tx) => {
-            const context = await readLiveApplication(tx, application.id);
-            const record = context?.application.data();
-            const event = context?.event.data();
-            if (
-              !context ||
+    await deliverEventChange(message.params.changeId, change);
+  },
+);
+
+export const deliverEventChange = async (
+  changeId: string, change: FirebaseFirestore.DocumentData,
+) => {
+  if (change.fillWaitlist === true) {
+    await fillAvailableCapacity(change.eventId);
+  }
+  const applications = await db
+    .collection("eventApplications")
+    .where("eventId", "==", change.eventId)
+    .select()
+    .get();
+  for (let offset = 0; offset < applications.size; offset += 12) {
+    await Promise.all(
+      applications.docs.slice(offset, offset + 12).map((application) =>
+        db.runTransaction(async (tx) => {
+          const context = await readLiveApplication(tx, application.id);
+          const record = context?.application.data();
+          const event = context?.event.data();
+          if (
+            !context ||
               !record ||
               !event ||
               event.status !== "published" ||
@@ -51,57 +57,56 @@ export const syncApprovedEventChange = onDocumentCreated(
               (record.createdAt && change.createdAt &&
                 record.createdAt.toMillis() > change.createdAt.toMillis()) ||
               !audience.includes(record.status)
-            ) {
-              return;
-            }
-            const ref = db.doc(
-              `notifications/event_change_${changeId}_${record.studentId}`,
-            );
-            if ((await tx.get(ref)).exists) return;
-            const displayedRevision = record.eventRevision ?? 0;
-            const lastImportantRevision = record.latestChangeImportant ?
-              record.latestChangeRevision ?? displayedRevision : 0;
-            const update: FirebaseFirestore.UpdateData<
+          ) {
+            return;
+          }
+          const ref = db.doc(
+            `notifications/event_change_${changeId}_${record.studentId}`,
+          );
+          if ((await tx.get(ref)).exists) return;
+          const displayedRevision = record.eventRevision ?? 0;
+          const lastImportantRevision = record.latestChangeImportant ?
+            record.latestChangeRevision ?? displayedRevision : 0;
+          const update: FirebaseFirestore.UpdateData<
               FirebaseFirestore.DocumentData
             > = {};
-            if (change.revision > displayedRevision) {
-              Object.assign(update, {
-                eventTitle: change.title,
-                eventStartAt: change.startAt,
-                eventEndAt: change.endAt,
-                eventRevision: change.revision,
-              });
-            }
-            if (change.important ? change.revision > lastImportantRevision :
-              !lastImportantRevision && change.revision > displayedRevision) {
-              Object.assign(update, {
-                latestChangeId: changeId,
-                latestChangeRevision: change.revision,
-                latestChangeSummary: change.changes,
-                latestChangeImportant: change.important,
-                changeResponse: FieldValue.delete(),
-                changeRespondedAt: FieldValue.delete(),
-              });
-            }
-            if (Object.keys(update).length) {
-              tx.update(context.application.ref, update);
-            }
-            tx.create(ref, {
-              recipientId: record.studentId,
-              type: "event_changed",
-              targetType: "application",
-              targetId: application.id,
-              title: "イベントの開催情報が変更されました",
-              body: change.changes.join("。").slice(0, 800),
-              isRead: false,
-              createdAt: FieldValue.serverTimestamp(),
+          if (change.revision > displayedRevision) {
+            Object.assign(update, {
+              eventTitle: change.title,
+              eventStartAt: change.startAt,
+              eventEndAt: change.endAt,
+              eventRevision: change.revision,
             });
-          }),
-        ),
-      );
-    }
-  },
-);
+          }
+          if (change.important ? change.revision > lastImportantRevision :
+            !lastImportantRevision && change.revision > displayedRevision) {
+            Object.assign(update, {
+              latestChangeId: changeId,
+              latestChangeRevision: change.revision,
+              latestChangeSummary: change.changes,
+              latestChangeImportant: change.important,
+              changeResponse: FieldValue.delete(),
+              changeRespondedAt: FieldValue.delete(),
+            });
+          }
+          if (Object.keys(update).length) {
+            tx.update(context.application.ref, update);
+          }
+          tx.create(ref, {
+            recipientId: record.studentId,
+            type: "event_changed",
+            targetType: "application",
+            targetId: application.id,
+            title: "イベントの開催情報が変更されました",
+            body: change.changes.join("。").slice(0, 800),
+            isRead: false,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }),
+      ),
+    );
+  }
+};
 
 export const respondToEventChange = onCall(
   activeCallableOptions,
@@ -140,10 +145,9 @@ export const respondToEventChange = onCall(
         );
       }
       if (
-        choice === "decline" &&
         !(result.event.get("startAt")?.toMillis() > Date.now())
       ) {
-        throw new HttpsError("failed-precondition", "開催開始後は辞退できません。");
+        throw new HttpsError("failed-precondition", "開催開始後は回答できません。");
       }
       if (
         choice === "decline" &&

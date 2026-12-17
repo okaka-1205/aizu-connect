@@ -25,3 +25,21 @@
 ## ローカルでの検証
 
 `firebase.e2e.json` の架空アカウントを使う検証では、既存のブラウザテストに加えて `node functions/scripts/verify-event-operations.mjs` で募集対象、案内、スタッフ権限、追加アンケート、定期開催、変更審査を確認できます。実行前にデモ環境で `functions/scripts/seed-e2e.mjs` を実行してください。
+
+## #109〜#137 のリリース手順
+
+1. Firestore の notifications 複合インデックスを反映し、作成完了を確認する。未読数は集計クエリで取得し、一覧は25件ずつ表示する。別端末で一覧の範囲外を既読にした場合、次の画面復帰または約1分後の集計で件数を更新する。
+2. Functions をビルドし、saveEventPlan、submitApplication、getApplicationReceipt、adminManageResource、notifyEventPublished、notifyEventUnavailable、notifyApplicationUpdated、syncApprovedEventChange、respondToEventChange、eventQuestionnaires、eventContact、configureWebPush を更新する。続けて Hosting を更新する。古いタブの再案内・通知設定の保存が拒否された場合は再読み込みする。
+3. プロジェクトIDを指定して下記の集計を確認する。適用時は同じコマンドに `--apply` を追加し、その後もう一度集計する。処理対象の全件を読み込むため、件数に応じて読み取り費用がかかる。
+
+```sh
+node functions/scripts/migrate-event-review.mjs PROJECT_ID
+```
+
+退会完了の記録がありユーザーが存在しない場合のみ、辞退記録と団体側の問い合わせ通知を削除する。在籍者の旧辞退記録には学生IDを補い、非公開の変更案には停止理由を補う。削除を確認できない旧辞退記録は skipped として残す。再実行可能。
+
+### 運用上の変更
+
+- 変更・削除された設問の旧回答は申込に保持し、代表者が変更前の設問を含めたときだけレポートに出力する。申込削除時に同時に削除する。選択肢の記録がない旧回答は現行の選択肢別集計から除外する。受付番号はイベント内のCSV照合用で、本人認証には使用しない。
+- 追加アンケートの初回配信対象は最大5,000人。通知は150件ずつ処理する。途中で通信が切れた場合は主催者画面で対象のアンケートを開き、未送信の通知を再開する。同日中の再案内は同じ人に重複送信しない。
+- 開催変更に対する参加継続と辞退は開催開始時に締め切る。公開停止中は繰り上げを保留し、再公開時に開催日時と空席を確認する。

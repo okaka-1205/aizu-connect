@@ -275,7 +275,7 @@ export const applyAdminStateChange = async ({
             data.location !== proposal.location ||
             data.meetingPoint !== proposal.meetingPoint;
           const occupied = Number(data.applicantCount ?? 0);
-          const addedCapacity = proposal.capacity > Number(data.capacity ?? 0);
+          const addedCapacity = proposal.capacity > occupied;
           const waiting = addedCapacity ? await readWaitingApplications(
             transaction, targetId,
             Math.min(waitlistBatchSize, proposal.capacity - occupied),
@@ -287,12 +287,14 @@ export const applyAdminStateChange = async ({
           for (const key of [
             "baseRevision", "createdAt", "createdBy", "organizationId",
             "applicantCount", "popularityScore", "waitlistNextSequence",
-            "seriesId", "seriesNumber", "status",
+            "seriesId", "seriesNumber", "status", "publicationHold",
           ]) delete applied[key];
           transaction.update(targetRef, {
             ...applied,
             status: "published",
             moderationReason: FieldValue.delete(),
+            ...(data.status === "unpublished" ?
+              {publicationCycle: operationRef.id} : {}),
             revision,
             applicantCount: occupied + waiting.length,
             ...(important ? {latestImportantChangeRevision: revision} : {}),
@@ -405,6 +407,14 @@ export const applyAdminStateChange = async ({
           "有料イベントの特定商取引法に基づく表示が不足しています。",
         );
       }
+      // Invalidate an open review even when only moderation changed.
+      if (!review && proposal) {
+        transaction.update(proposalRef, {
+          updatedAt: FieldValue.serverTimestamp(),
+          publicationHold: status === "unpublished" ?
+            reason : FieldValue.delete(),
+        });
+      }
       transaction.update(targetRef, {
         status,
         reviewedBy: actor.uid,
@@ -422,6 +432,7 @@ export const applyAdminStateChange = async ({
                   FieldValue.delete(),
           } :
           {
+            publicationCycle: operationRef.id,
             moderationReason:
                 status === "unpublished" ?
                   reason :

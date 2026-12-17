@@ -87,7 +87,9 @@ export const answerLabel = (value?: string | boolean) =>
     : value?.trim() || "未回答";
 
 export function answerMatchesQuestion(answer: ApplicationAnswer, question: ApplicationQuestion) {
+  if (answer.containsSensitiveInfo && !question.containsSensitiveInfo) return false;
   if (answer.questionId !== question.id || answer.label !== question.label) return false;
+  if (!answer.questionType && question.type === "select") return false;
   if (answer.questionType && (
     answer.questionType !== question.type ||
     JSON.stringify(answer.questionOptions ?? []) !== JSON.stringify(question.options ?? [])

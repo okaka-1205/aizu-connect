@@ -801,6 +801,8 @@ try {
         assert.equal((await read("events/" + id)).applicantCount, 1);
       } else {
         await assert.rejects(decline, (err) => err.code === "failed-precondition");
+        await assert.rejects(invoke("respondToEventChange", student, {eventId:id,revision:1,choice:"continue"}),
+          err => err.code === "failed-precondition");
         assert.equal((await read(self)).status, "confirmed");
         const {releaseApplicationCapacity} = requireFunctions("./lib/services/applicationCapacity.js");
         await db.runTransaction((tx) => releaseApplicationCapacity(tx, db.doc("events/" + id)));
@@ -830,9 +832,9 @@ try {
     const copied = await questionnaire(owner, "recruitmentSave", {previousEventId: questionnaireEvent});
     assert.deepEqual(copied.targets, [student]);
     assert.equal((await questionnaire(owner, "recruitmentList")).missing, 1);
-    assert.equal((await questionnaire(owner, "recruitmentRemind")).sent, 1);
+    assert.equal((await questionnaire(owner, "recruitmentRemind", {preview: [student]})).sent, 1);
     await questionnaire(student, "preferences", {enabled: false});
-    assert.equal((await questionnaire(owner, "recruitmentRemind")).sent, 0);
+    assert.equal((await questionnaire(owner, "recruitmentRemind", {preview: [student]})).sent, 0);
   });
 
   await check("#104 a communication manager can acknowledge only their own eligible notice", async () => {
@@ -910,11 +912,430 @@ try {
     assert.deepEqual((await push("read")).preferences, preferences);
     await push("register", {deviceId: b, token: randomUUID(), preferences: {...preferences, important: true}});
     assert.deepEqual((await push("read", {deviceId: a})).preferences, preferences);
-    await push("savePreferences", {deviceId: b, preferences: {...preferences, cancelled: false}});
+    await push("savePreferences", {deviceId: b, base: preferences, preferences: {...preferences, cancelled: false}});
     await push("remove", {deviceId: b});
     assert.equal((await push("read", {deviceId: b})).registered, false);
     assert.deepEqual((await push("read", {deviceId: a})).preferences, {...preferences, cancelled: false});
   });
+  const contact = (uid, eventId, action, data = {}) =>
+    invoke("eventContact", uid, { eventId, action, ...data });
+  const apply = (eventId, uid, opts = {}) =>
+    invoke("submitApplication", uid, {
+      eventId,
+      consentAccepted: true,
+      answers: [],
+      ...opts,
+    });
+  const live = (id) => event(id, { status: "published" });
+  await check("#113 allow edits during sign-up", async () => {
+    const id = "conflict-field";
+    await live(id);
+    const before = await editVersion(id);
+    await apply(id, student);
+    await submitPlan(id, owner, {}, before);
+  });
+  await check("#111 recover changes on restoration", async () => {
+    const id = "suspended-change";
+    await live(id);
+    await apply(id, student);
+    await submitPlan(id, owner, { location: "New location" });
+    const { operationId } = await review(
+      "approve_event",
+      id,
+      "probe_review_001",
+      "eventRevisions",
+    );
+    await review("unpublish_event", id, "probe_pause_test_001");
+    await api.syncApprovedEventChange.run({
+      params: { changeId: operationId },
+      data: await db.doc("eventChanges/" + operationId).get(),
+    });
+    const before = await db.doc("events/" + id).get();
+    await review("restore_event", id, "probe_restore_001");
+    const after = await db.doc("events/" + id).get();
+    for (let i = 0; i < 2; i++)
+      await api.notifyEventPublished.run({
+        params: { eventId: id },
+        data: { before, after },
+      });
+    assert.equal((await read("events/" + id)).revision, 1);
+    assert.equal(
+      (await read("eventApplications/" + id + "_" + student)).eventRevision,
+      1,
+    );
+    assert.ok(
+      await read("notifications/event_change_" + operationId + "_" + student),
+    );
+  });
+  await check("#110 stale approval cannot override moderation", async () => {
+    const id = "moderated-change";
+    await live(id);
+    await submitPlan(id, owner, {});
+    const prior = version((await read("eventRevisions/" + id)).updatedAt);
+    await review("unpublish_event", id, "probe_pause_test_002");
+    await assert.rejects(
+      adminManageResource.run(
+        request("approve_event", id, "probe_approve_002", prior),
+      ),
+      (e) => e.code === "failed-precondition",
+    );
+    assert.equal((await read("events/" + id)).status, "unpublished");
+  });
+  await check(
+    "#116 #117 clean notifications and migrate legacy declines",
+    async () => {
+      const id = "inquiry-deletion";
+      await live(id);
+      const sender = "deleted-sender";
+      await user(sender);
+      await contact(sender, id, "inquirySend", {
+        text: "Question",
+        requestId: "inquiry_message_001",
+      });
+      const old = "events/" + id + "/recruitment/settings/declined/" + sender;
+      await write(old, { at: Timestamp.now() });
+      await adminManageResource.run(
+        request("delete_user", sender, "probe_delete_001"),
+      );
+      assert.equal(
+        (
+          await db
+            .collection("notifications")
+            .where("inquiryThreadId", "==", sender)
+            .where("isRead", "==", false)
+            .get()
+        ).size,
+        0,
+      );
+      await assert.rejects(
+        contact(owner, id, "inquiryHistory", { targetId: sender }),
+        (e) => e.code === "not-found",
+      );
+      const { execFileSync } = require("node:child_process");
+      const script = "functions/scripts/migrate-event-review.mjs";
+      const migrate = (...args) =>
+        execFileSync(process.execPath, [script, projectId, ...args]);
+      const kept = old.replace(sender, student);
+      await write(kept, { at: Timestamp.now() });
+      migrate();
+      assert.ok(await read(old));
+      migrate("--apply");
+      migrate("--apply");
+      assert.equal(await read(old), undefined);
+      assert.equal((await read(kept)).studentId, student);
+    },
+  );
+  await check("#122 communication manager can ask personally", async () => {
+    const id = "manager-inquiry";
+    await live(id);
+    await apply(id, student);
+    await write("eventStaff/" + id + "/operators/" + student, {
+      ownerId: owner,
+      status: "active",
+      role: "communication",
+    });
+    await contact(student, id, "inquirySend", {
+      personal: true,
+      targetId: deputy,
+      requestId: "probe_manager_001",
+      text: "Question",
+    });
+    const page = await contact(student, id, "inquiryPage", {
+      personal: true,
+      targetId: deputy,
+    });
+    assert.equal(page.replies[0].fromOrganizer, false);
+    assert.equal(page.title, id);
+  });
+  await check("#128 merge stale preference edits", async () => {
+    const { randomUUID } = require("node:crypto");
+    const a = randomUUID(),
+      b = randomUUID();
+    const push = (action, deviceId, preferences) =>
+      invoke("configureWebPush", student, {
+        action,
+        deviceId,
+        token: randomUUID(),
+        base: prefs,
+        preferences,
+      });
+    const prefs = { confirmed: true, cancelled: true, important: true };
+    await write("users/" + student + "/webPush/preferences", prefs);
+    await push("register", a, prefs);
+    await push("register", b, prefs);
+    await push("savePreferences", a, { ...prefs, important: false });
+    await push("savePreferences", b, { ...prefs, confirmed: false });
+    assert.equal((await push("read", a)).preferences.important, false);
+  });
+  await check("#114 recheck preview after consent change", async () => {
+    const id = "recipient-change";
+    await live(id);
+    const q = (uid, action, data = {}) =>
+      invoke("eventQuestionnaires", uid, { eventId: id, action, ...data });
+    for (const uid of [student, deputy])
+      await q(uid, "preferences", { enabled: true });
+    await q(owner, "recruitmentSave", { targets: [student, deputy] });
+    await q(deputy, "preferences", { enabled: false });
+    assert.equal((await q(owner, "recruitmentList")).missing, 1);
+    await q(deputy, "preferences", { enabled: true });
+    await assert.rejects(
+      q(owner, "recruitmentRemind", { preview: [student] }),
+      (e) => e.code === "aborted",
+    );
+    assert.equal(
+      (await q(owner, "recruitmentRemind", { preview: [student, deputy] }))
+        .sent,
+      2,
+    );
+  });
+  await check(
+    "#123 navigate 101 messages and load notification directly",
+    async () => {
+      const id = "old-message";
+      await live(id);
+      await contact(student, id, "inquirySend", {
+        text: "Question",
+        requestId: "inquiry_message_002",
+      });
+      const batch = db.batch();
+      for (let i = 0; i < 100; i++)
+        batch.set(
+          db
+            .collection(
+              "events/" + id + "/contactInquiries/" + student + "/messages",
+            )
+            .doc(),
+          {
+            text: "more",
+            fromOrganizer: true,
+            createdAt: Timestamp.fromMillis(Date.now() + i + 1000),
+          },
+        );
+      await batch.commit();
+      const rows = await contact(owner, id, "inquiryHistory", {
+        targetId: student,
+      });
+      assert.equal(rows.length, 100);
+      assert.ok(!rows.some((r) => r.text === "Question"));
+      const latest = await contact(owner, id, "inquiryPage", {
+        targetId: student,
+      });
+      const older = await contact(owner, id, "inquiryPage", {
+        targetId: student,
+        before: latest.next,
+      });
+      assert.equal(older.replies.length, 1);
+      const focus = await contact(owner, id, "inquiryPage", {
+        targetId: student,
+        messageId: older.replies[0].id,
+      });
+      assert.equal(focus.focus.text, "Question");
+    },
+  );
+  await check(
+    "#109 #133 protect and archive reclassified answers",
+    async () => {
+      const id = "sensitive-response";
+      const q = {
+        id: "q",
+        label: "配慮",
+        type: "text",
+        options: [],
+        required: false,
+        containsSensitiveInfo: true,
+      };
+      await event(id, { status: "published", applicationQuestions: [q] });
+      const answers = [{ questionId: "q", label: "配慮", value: "sample" }];
+      await apply(id, student, { answers, sensitiveInfoConsent: true });
+      const path = "eventApplications/" + id + "_" + student;
+      assert.equal((await read(path)).answers[0].containsSensitiveInfo, true);
+      await submitPlan(id, owner, {
+        applicationQuestions: [{ ...q, containsSensitiveInfo: false }],
+      });
+      await review("approve_event", id, "probe_approve_003", "eventRevisions");
+      await assert.rejects(
+        apply(id, student, {
+          answers,
+          eventRevision: 1,
+          editVersion: 1,
+          sensitiveInfoConsent: false,
+        }),
+        (e) => e.code === "invalid-argument",
+      );
+      await apply(id, student, {
+        answers: [],
+        eventRevision: 1,
+        editVersion: 1,
+      });
+      assert.equal(
+        (await read(path)).historicalAnswers[0].containsSensitiveInfo,
+        true,
+      );
+      assert.equal(
+        (await read(path)).answers[0].containsSensitiveInfo,
+        undefined,
+      );
+    },
+  );
+  const { releaseApplicationCapacity } = requireFunctions(
+    "./lib/services/applicationCapacity.js",
+  );
+  await check("#118 mixed waitlist", async () => {
+    const id = "mixed-waitlist";
+    await event(id, { status: "published", capacity: 1, applicantCount: 1 });
+    const path = "eventApplications/" + id + "_";
+    await write(path + student, {
+      ...application(id, student, "waitlisted"),
+      createdAt: Timestamp.fromMillis(Date.now() - 5000),
+      waitlistPosition: 1,
+    });
+    await write(path + deputy, {
+      ...application(id, deputy, "waitlisted"),
+      createdAt: Timestamp.now(),
+      waitlistSequence: 2,
+    });
+    await db.runTransaction((tx) =>
+      releaseApplicationCapacity(tx, db.doc("events/" + id)),
+    );
+    assert.equal((await read(path + student)).status, "pending");
+    assert.equal((await read(path + deputy)).status, "waitlisted");
+  });
+  await check("#112 rescheduling fills free seats", async () => {
+    const id = "delayed-event";
+    await event(id, {
+      status: "published",
+      capacity: 1,
+      applicantCount: 1,
+      startAt: Timestamp.fromMillis(Date.now() - 10000),
+    });
+    const path = "eventApplications/" + id + "_";
+    await write(path + student, {
+      ...application(id, student, "waitlisted"),
+      createdAt: Timestamp.now(),
+      waitlistSequence: 1,
+    });
+    await db.runTransaction((tx) =>
+      releaseApplicationCapacity(tx, db.doc("events/" + id)),
+    );
+    await submitPlan(id, owner, { capacity: 1 });
+    const { operationId } = await review(
+      "approve_event",
+      id,
+      "probe_reapproval_01",
+      "eventRevisions",
+    );
+    await api.syncApprovedEventChange.run({
+      params: { changeId: operationId },
+      data: await db.doc("eventChanges/" + operationId).get(),
+    });
+    await apply(id, deputy, { eventRevision: 1 });
+    assert.equal((await read("events/" + id)).applicantCount, 1);
+    assert.equal((await read(path + student)).status, "pending");
+    assert.equal((await read(path + deputy)).status, "waitlisted");
+  });
+  await check("#119 no promotion on hold", async () => {
+    const id = "hidden-event";
+    await event(id, { status: "unpublished", applicantCount: 1, capacity: 1 });
+    const path = "eventApplications/" + id + "_" + student;
+    await write(path, {
+      ...application(id, student, "waitlisted"),
+      waitlistSequence: 1,
+    });
+    await db.runTransaction((tx) =>
+      releaseApplicationCapacity(tx, db.doc("events/" + id)),
+    );
+    assert.equal((await read(path)).status, "waitlisted");
+  });
+  await check("#120 repeated pause creates a new notice", async () => {
+    const { processUnavailableApplication } = requireFunctions(
+      "./lib/services/eventAvailability.js",
+    );
+    const id = "pause-cycle";
+    await live(id);
+    await apply(id, student);
+    const app = id + "_" + student;
+    await review("unpublish_event", id, "first_pause_probe");
+    await processUnavailableApplication(app, id, "unpublished");
+    const ref = (
+      await db.collection("notifications").where("targetId", "==", app).get()
+    ).docs[0].ref;
+    await ref.update({ isRead: true });
+    await review("restore_event", id, "first_restore_probe");
+    await review("unpublish_event", id, "second_pause_probe");
+    await processUnavailableApplication(app, id, "unpublished");
+    assert.equal((await ref.get()).get("isRead"), true);
+    assert.equal(
+      (
+        await db
+          .collection("notifications")
+          .where("targetId", "==", app)
+          .where("type", "==", "event_temporarily_unpublished")
+          .get()
+      ).size,
+      2,
+    );
+  });
+  await check(
+    "#125 #126 1000 recipients, same name, retry and reminders",
+    async () => {
+      const id = "large-poll";
+      await event(id, {
+        status: "published",
+        capacity: 1000,
+        applicantCount: 1000,
+      });
+      for (let offset = 0; offset < 1000; offset += 400) {
+        const batch = db.batch();
+        for (let i = offset; i < Math.min(offset + 400, 1000); i++) {
+          const uid = i == 0 ? student : i == 1 ? deputy : "member" + i;
+          batch.create(db.doc("eventApplications/" + id + "_" + uid), {
+            ...application(id, uid, i < 2 ? "confirmed" : "pending"),
+            studentName: "同名",
+          });
+        }
+        await batch.commit();
+      }
+      const q = (uid, action, data = {}) =>
+        invoke("eventQuestionnaires", uid, {
+          eventId: id,
+          pollId: "test-poll",
+          action,
+          ...data,
+        });
+      const input = {
+        title: "test",
+        questions: [{ label: "choice", kind: "text" }],
+        deadline: Date.now() + 3600000,
+        audience: "applicants",
+      };
+      // Interrupt between notification batches, then resume after a reload.
+      let attempts = 0;
+      db.runTransaction = (...args) => {
+        if (++attempts === 3) throw new Error("interrupted delivery");
+        return originalTransaction(...args);
+      };
+      try {
+        await assert.rejects(q(owner, "pollCreate", input), /interrupted delivery/);
+      } finally {
+        db.runTransaction = originalTransaction;
+      }
+      assert.equal((await q(owner,"pollGet")).pending, true);
+      assert.equal((await q(owner,"pollResume")).sent, 850);
+      assert.equal((await q(owner,"pollGet")).pending, false);
+      await q(owner, "pollCreate", input);
+      for (const uid of [student, deputy])
+        await q(uid, "pollRespond", { answers: [uid === student ? "A" : "B"] });
+      const summary = await q(owner, "pollSummary");
+      assert.equal(new Set(summary.responses.map((r) => r.studentId)).size, 2);
+      assert.equal((await q(owner, "pollRemind")).sent, 998);
+      assert.equal((await q(owner, "pollRemind")).sent, 0);
+      assert.equal(
+        (await db.collection("notifications").where("targetId", "==", id).get())
+          .size,
+        1998,
+      );
+    },
+  );
   console.log(`Review regressions: ${passed} passed.`);
 } finally {
   db.runTransaction = originalTransaction;

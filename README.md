@@ -113,7 +113,7 @@ GitHub Actionsでlint、単体テスト、ビルド、Firestore・Storageの権�
 
 ## ローカルで動かす
 
-Node.js 24とJava 21を用意してください。JavaはFirebase Emulatorに使用します。
+Node.js 24とJava 25を用意してください。Firebase Emulatorには package.json で固定した Firebase CLI を使用します。
 
 ```bash
 git clone https://github.com/okaka-1205/aizu-connect.git

@@ -431,6 +431,7 @@ const deleteUserData = async (
     await Promise.all([
       deleteMatchingDocuments("activities", "userId", userId),
       removeRecruitmentTarget(userId),
+      deleteMatchingDocuments("notifications", "inquiryThreadId", userId),
       deleteCollectionGroupDocuments("declined", "studentId", userId),
       deleteMatchingDocuments("pushDevices", "uid", userId),
       deleteMatchingDocuments("pushReceipts", "uid", userId),

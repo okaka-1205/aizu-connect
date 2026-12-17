@@ -263,6 +263,9 @@ export const saveEventPlan = onCall(
       } else if (hasPublishedVersion) {
         transaction.set(proposalRef, {
           ...eventData, createdAt: FieldValue.serverTimestamp(),
+          ...(previous.status === "unpublished" ? {
+            publicationHold: previous.moderationReason || "公開停止中",
+          } : {}),
           baseRevision: previous.revision??0,
         });
       } else {
@@ -438,29 +441,21 @@ export const submitApplication = onCall(
           "申込質問への回答を確認してください。",
         );
       }
+      // A previous sensitive value must not silently become a public answer.
+      if (editing && Array.isArray(previous?.answers)) {
+        for (const answer of normalizedAnswers) {
+          if (!answer.containsSensitiveInfo && answer.value !== "" &&
+            [...previous.answers, ...(previous.historicalAnswers ?? [])]
+              .some((old) => old.containsSensitiveInfo &&
+              old.questionId === answer.questionId &&
+              old.value === answer.value)) {
+            answer.containsSensitiveInfo = true;
+          }
+        }
+      }
       validatedAnswers = normalizedAnswers;
-      const sensitiveQuestionIds = new Set(
-        (Array.isArray(eventData.applicationQuestions) ?
-          eventData.applicationQuestions :
-          []
-        )
-          .filter(
-            (question: unknown) =>
-              question !== null &&
-              typeof question === "object" &&
-              (question as Record<string, unknown>).containsSensitiveInfo ===
-                true,
-          )
-          .map((question: unknown) =>
-            String((question as Record<string, unknown>).id ?? ""),
-          ),
-      );
-      hasSensitiveAnswers = normalizedAnswers.some(
-        (answer) =>
-          sensitiveQuestionIds.has(answer.questionId) &&
-          (typeof answer.value === "string" ?
-            answer.value.trim().length > 0 :
-            answer.value === true),
+      hasSensitiveAnswers = normalizedAnswers.some((answer) =>
+        answer.containsSensitiveInfo && answer.value !== "",
       );
       if (hasSensitiveAnswers && !sensitiveInfoConsent) {
         throw new HttpsError(
@@ -520,7 +515,32 @@ export const submitApplication = onCall(
         providedAt: FieldValue.serverTimestamp(),
         expiresAt: thirdPartyRecordExpiry(),
       });
+      // Keep only superseded questions, never earlier edits of the same
+      // question. The history shares the application's deletion lifecycle.
+      const archive = new Map<string, FirebaseFirestore.DocumentData>();
+      if (editing) {
+        for (const old of [
+          ...(previous?.historicalAnswers ?? []), ...(previous?.answers ?? []),
+        ]) {
+          const current = normalizedAnswers.find((a) =>
+            a.questionId === old.questionId && a.label === old.label);
+          if (current &&
+            (old.questionType ? old.questionType === current.questionType &&
+              JSON.stringify(old.questionOptions ?? []) ===
+                JSON.stringify(current.questionOptions) :
+              current.questionType !== "select") &&
+            (!old.containsSensitiveInfo || current.containsSensitiveInfo)) {
+            continue;
+          }
+          const key = JSON.stringify([
+            old.questionId, old.label, old.questionType, old.questionOptions,
+            !!old.containsSensitiveInfo,
+          ]);
+          archive.set(key, old);
+        }
+      }
       const details = {
+        historicalAnswers: Array.from(archive.values()),
         participantMessage,
         accessibilityNeeds,
         emergencyContact,
@@ -569,13 +589,11 @@ export const submitApplication = onCall(
         transaction.update(eventRef, {
           applicantCount: FieldValue.increment(1),
           popularityScore: FieldValue.increment(1),
-          updatedAt: FieldValue.serverTimestamp(),
         });
       } else {
         transaction.update(eventRef, {
           waitlistNextSequence: waitlistSequence + 1,
           popularityScore: FieldValue.increment(1),
-          updatedAt: FieldValue.serverTimestamp(),
         });
       }
       transaction.set(

@@ -22,6 +22,7 @@ export const getApplicationReceipt = onCall(
       return record?.studentId === uid && record.eventId === eventId ?
         {
           status: record.status,
+          answerVersion: record.answerVersion ?? 0,
           lastAnswerRequest: record.lastAnswerRequest ?? null,
         } :
         null;
