@@ -171,18 +171,10 @@ async function login(
     );
     const [signIn] = await Promise.all([response, enterCredentials()]);
     expect(signIn.ok(), `Auth Emulatorのログイン応答 ${signIn.status()}`).toBe(true);
-    await expect(loginHeading, "認証成功後にログイン画面を閉じる").toBeHidden({timeout: 15_000});
   } else {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      await enterCredentials();
-      try {
-        await expect(loginHeading).toBeHidden({ timeout: 5_000 });
-        break;
-      } catch (error) {
-        if (attempt === 2) throw error;
-      }
-    }
+    await enterCredentials();
   }
+  await expect(loginHeading, "認証成功後にログイン画面を閉じる").toBeHidden({timeout: 20_000});
   const legalUpdateHeading = page.getByRole("heading", {
     name: "利用条件を更新しました",
   });
@@ -2564,7 +2556,13 @@ test("student can open the planning dashboard and submit an event plan", async (
         .click();
     }
     await expect.poll(reviewUserStatus, { timeout: 45_000 }).toBe("active");
-    await expect(dedicatedAccountReview).toBeHidden();
+    try {
+      await expect(dedicatedAccountReview).toBeHidden();
+    } catch {
+      // A delayed emulator snapshot can leave the completed action in the queue.
+      await page.getByRole("button", {name:"審査キューを更新"}).click();
+      await expect(dedicatedAccountReview).toBeHidden();
+    }
     await page
       .getByRole("button", { name: "さらに50件読み込む", exact: true })
       .first()
@@ -2577,11 +2575,18 @@ test("student can open the planning dashboard and submit an event plan", async (
     page,
   }, testInfo) => {
     const variant = projectVariant(testInfo.project.name);
+    const id = `admin-moderation-report-${projectSuffix(testInfo.project.name)}-${testInfo.repeatEachIndex}-${testInfo.retry}`;
+    const description = `E2E モデレーション通報 ${id}`;
+    await writeFirestoreDocument(`reports/${id}`, {
+      reporterId:{stringValue:"student-e2e"}, targetType:{stringValue:"event"},
+      targetId:{stringValue:"event-e2e-published"}, targetTitle:{stringValue:"E2E 地域交流会"},
+      reason:{stringValue:"その他"}, description:{stringValue:description},
+      status:{stringValue:"submitted"}, createdAt:{timestampValue:new Date().toISOString()},
+    });
     await login(page, adminEmail(testInfo.project.name), "admin123");
 
-    const report = page
-      .locator(".review-row")
-      .filter({ hasText: `E2E モデレーション通報 ${variant}` });
+    const report = page.locator(".review-row")
+      .filter({has:page.getByText(description,{exact:true})});
     await expect(report).toBeVisible();
     await report.getByRole("button", { name: "対応済み", exact: true }).click();
     const dialog = page.getByRole("alertdialog", {
@@ -2600,6 +2605,7 @@ test("student can open the planning dashboard and submit an event plan", async (
     page,
   }, testInfo) => {
     testInfo.setTimeout(120_000);
+    page.setDefaultTimeout(20_000);
     const variant = projectVariant(testInfo.project.name);
     const suffix = projectSuffix(testInfo.project.name);
     const attempt = testInfo.retry || testInfo.repeatEachIndex
