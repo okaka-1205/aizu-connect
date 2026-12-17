@@ -56,7 +56,9 @@ export const manageQuestionTemplates = onCall(activeCallableOptions, (req) => {
       );
     }
     if (saved.docs.some((doc) => doc.id !== ref.id && doc.get("name") === name)) {
-      throw new HttpsError("already-exists", "同じ名前のテンプレートがあります。");
+      throw new HttpsError(
+        "already-exists", "同じ名前のテンプレートがあります。",
+      );
     }
     tx.set(ref, {name, kind, questions,
       updatedAt: FieldValue.serverTimestamp()});
