@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 
@@ -359,7 +359,9 @@ await check("#94 paginated inquiries can find the oldest pending thread across e
   const first = await request({});
   const second = await request({after: first.next, unresolved: true, search: "一番古い"});
   assert.equal(first.threads.length, 100);
-  assert.deepEqual(second, {threads: [{id: "000", name: "一番古い相談者", resolved: false}], next: null});
+  assert.equal(second.next, null);
+  assert.deepEqual(second.threads.map(({updatedAt, ...thread}) => thread),
+    [{id: "000", name: "一番古い相談者", resolved: false}]);
   assert.deepEqual(await request({after: first.next}, student), {threads: [], next: null});
 });
 
@@ -377,6 +379,103 @@ await check("#95 same-text retry is idempotent and edited messages require a new
   assert.deepEqual(history.slice(1).map(({text}) => text), [
     "Original", "Correction", "Original", "Correction",
   ]);
+});
+
+await check("#177 organizer opt-out takes precedence over the general invitation setting", async () => {
+  const action = (call, params) => withEvent(call, "eventQuestionnaires", params);
+  await action(other, {action: "recruitmentFollow", enabled: true});
+  assert.equal((await action(other, {action: "recruitmentStatus"})).eligible, true);
+  await other("eventQuestionnaires", {action: "recruitmentUnfollow", ownerId});
+  assert.equal((await action(other, {action: "recruitmentStatus"})).eligible, false);
+  assert.equal((await action(owner, {action: "recruitmentList"})).targets.includes(outsider), false);
+  await action(other, {action: "recruitmentFollow", enabled: true});
+  assert.equal((await action(other, {action: "recruitmentStatus"})).eligible, true);
+});
+
+await check("#166 #167 #171 poll creation retries, delivery totals and reminder deadlines", async () => {
+  const action = (params, status) => owner("eventQuestionnaires", {eventId, ...params}, status);
+  const preview = await action({action: "pollPreview"});
+  const pollId = randomUUID();
+  const create = {
+    action: "pollCreate", pollId, title: "Retry test", audience: "confirmed",
+    audienceRevision: preview.confirmed.revision, deadline: future,
+    questions: [{label: "Feedback", kind: "text"}],
+  };
+  const first = await action(create);
+  assert.ok(first.sent > 0);
+  await action(create);
+  const saved = await action({action: "pollGet", pollId});
+  assert.equal(saved.initialCount, first.sent);
+  assert.equal(saved.initialSent, first.sent);
+  assert.equal(saved.pending, false);
+  await action({action: "pollSetReminder", pollId, at: future - 60_000}, 400);
+  await action({action: "pollSetReminder", pollId, at: future - 30 * 60_000});
+  assert.equal((await action({action: "pollGet", pollId})).reminderAt, future - 30 * 60_000);
+});
+
+await check("#179 #182 due polls remain accessible past the first results page", async () => {
+  const batch = db.batch();
+  for (let i = 0; i < 32; i++) {
+    batch.set(db.doc(`events/${eventId}/polls/paged-${i}`), {
+      title: `Page test ${i}`, deadline: Timestamp.fromMillis(future - 60_000 + i),
+      createdAt: Timestamp.now(), audience: "confirmed",
+      questions: [{label: "Feedback", kind: "text", options: []}],
+    });
+  }
+  await batch.commit();
+  const tasks = await student("eventQuestionnaires", {action: "pendingPolls", eventIds: [eventId]});
+  assert.ok(tasks.some(task => task.id === "paged-31"));
+  const first = await withEvent(owner, "eventQuestionnaires", {action: "pollWorkloadPage"});
+  assert.ok(first.next);
+  const second = await withEvent(owner, "eventQuestionnaires", {action: "pollWorkloadPage", after: first.next});
+  assert.ok(second.items.some(item => item.id === "paged-31"));
+});
+
+await check("#188 #190 personal notices and linked inquiries retain context", async () => {
+  const personal = await withEvent(student, "eventContact", {action: "list", personal: true});
+  assert.equal(personal.manager, false);
+  const first = await withEvent(owner, "eventContact", {action: "inquiryPage", targetId: outsider});
+  const messageId = first.replies[1].id;
+  const focused = await withEvent(owner, "eventContact", {
+    action: "inquiryPage", targetId: outsider, messageId,
+  });
+  assert.equal(focused.thread.id, outsider);
+  assert.equal(focused.focus.id, messageId);
+  assert.deepEqual(focused.replies.map(reply => reply.id), first.replies.map(reply => reply.id));
+  assert.ok(focused.replies.every(reply => typeof reply.createdAt === "number"));
+});
+
+await check("#167 #168 #169 expired, postponed and partially delivered reminders", async () => {
+  const { runPollReminders } = await import("../lib/callables/eventQuestionnaires.js");
+  const hash = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+  const now = Date.now();
+  const scheduledAt = Timestamp.fromMillis(now - 1000);
+  const batch = db.batch();
+  const seedReminder = (pollId, deadline, pendingDelivery, processed = []) => {
+    const poll = db.doc(`events/${eventId}/polls/${pollId}`);
+    const job = db.doc("pollReminderJobs/" + hash(eventId, pollId, "schedule"));
+    batch.set(poll, {
+      title: pollId, deadline: Timestamp.fromMillis(deadline),
+      reminderAt: scheduledAt, audience: "confirmed",
+      ...(pendingDelivery ? {pendingDelivery: ["initial-notification"]} : {}),
+      questions: [{label: "Feedback", kind: "text", options: []}],
+    });
+    batch.set(job, {eventId, pollId, scheduledAt, plannedAt: scheduledAt,
+      reservation: pollId, processed, sent: processed.length});
+    return {poll, job};
+  };
+  const waitingJobs = Array.from({length: 25}, (_, i) =>
+    seedReminder("waiting-" + i, future, true));
+  const expired = seedReminder("expired", now - 1, false);
+  const resumed = seedReminder("resumed", future, false, [hash(participant)]);
+  await batch.commit();
+  await runPollReminders(Timestamp.fromMillis(now));
+  assert.equal((await expired.poll.get()).get("reminderResult"), "expired");
+  assert.equal((await resumed.poll.get()).get("reminderCount"), 1);
+  assert.equal((await resumed.job.get()).exists, false);
+  const repeated = await db.collection("notifications").where("noticeId", "==", "resumed").get();
+  assert.equal(repeated.size, 0);
+  assert.ok((await waitingJobs[0].job.get()).get("scheduledAt").toMillis() > now);
 });
 
 async function eventually(condition) {

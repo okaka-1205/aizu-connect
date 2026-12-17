@@ -172,10 +172,8 @@
 }
 
 @media (max-width: 620px) {
-  .event-plan-form :is(.event-form-step-actions, .event-form-foot) {
-    position: sticky;
-    bottom: env(safe-area-inset-bottom);
-    background: var(--surface);
-    z-index: 1;
+  .management-sections {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }

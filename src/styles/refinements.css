@@ -3064,7 +3064,7 @@ body,
 }
 
 .event-plan-form .event-form-section > summary {
-  display: none;
+  cursor: pointer;
 }
 
 .event-form-step-actions {

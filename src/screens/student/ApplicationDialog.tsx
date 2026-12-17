@@ -64,7 +64,10 @@ export function ApplicationDialog({
       for (const oldQuestion of reviewedQuestions) {
         const value = answers[oldQuestion.id];
         const question = (event.applicationQuestions ?? []).find((item) => item.id === oldQuestion.id);
-        if (question && value !== undefined && answerMatchesQuestion({
+        if (question && value !== undefined &&
+          (!oldQuestion.containsSensitiveInfo || question.containsSensitiveInfo ||
+            editing?.answers?.some(answer => answer.questionId === question.id &&
+              answer.containsSensitiveInfo && answer.value === value)) && answerMatchesQuestion({
           questionId: oldQuestion.id,
           label: oldQuestion.label,
           containsSensitiveInfo: oldQuestion.containsSensitiveInfo,
@@ -93,7 +96,7 @@ export function ApplicationDialog({
       const value = customAnswers[question.id];
       if (!question.containsSensitiveInfo &&
         ![...(editing?.answers ?? []), ...(editing?.historicalAnswers ?? [])].some(old =>
-          old.containsSensitiveInfo && old.questionId === question.id && old.value === value)) return false;
+          old.containsSensitiveInfo && old.questionId === question.id && old.value === (typeof value === "string" ? value.trim() : value))) return false;
       return typeof value === "string"
         ? value.trim().length > 0
         : typeof value === "boolean";

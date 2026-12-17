@@ -904,6 +904,10 @@ test.describe("emulator-backed role flows", () => {
         await contact.locator('input[type=file]').setInputFiles({
           name:"fixture.txt", mimeType:"text/plain", buffer:Buffer.from("dummy"),
         });
+        page.once("dialog", dialog => dialog.dismiss());
+        await contact.getByRole("button", {name:"個別の問い合わせ"}).click();
+        await expect(contact.locator('input[type=file]')).toBeVisible();
+        page.once("dialog", dialog => dialog.accept());
         await contact.getByRole("button", {name:"個別の問い合わせ"}).click();
         await notices.click();
         await contact.getByRole("textbox", {name:"案内",exact:true}).fill("添付なし");
@@ -987,7 +991,47 @@ test.describe("emulator-backed role flows", () => {
       .toBe(cover);
   });
 
-  test("student can open the planning dashboard and submit an event plan", async ({
+  test("#164 preserves separate activity report drafts and consent", async ({page}, testInfo) => {
+  const title = `E2E 地域交流会 ${projectVariant(testInfo.project.name)}`;
+  await login(page, organizationEmail(testInfo.project.name));
+  await page.getByRole("button", {name: /^イベント/}).click();
+  await page.getByRole("textbox", {name: "企画したイベントを検索"}).fill(title);
+  await page.getByRole("button", {name: new RegExp(escapeRegExp(title) + " .* 公開中")}).click();
+  const reportTab = page.getByRole("navigation", {name: "イベント管理"})
+    .getByRole("button", {name: "活動報告", exact: true});
+  await reportTab.click();
+  const body = page.getByLabel("活動報告本文");
+  const consent = page.getByRole("checkbox", {name: /本文・写真の権利/});
+  await body.fill("イベントAの下書き");
+  await consent.check();
+  await page.getByRole("button", {name: "イベントを変更"}).click();
+  await page.locator(".organization-event-picker-list button")
+    .filter({hasNotText: title}).first().click();
+  await reportTab.click();
+  await expect(body).toHaveValue("");
+  await expect(consent).not.toBeChecked();
+  await expect(page.getByRole("button", {name: "活動報告を公開"})).toBeDisabled();
+  await page.getByRole("button", {name: "イベントを変更"}).click();
+  await page.locator(".organization-event-picker-list button").filter({hasText: title}).first().click();
+  await reportTab.click();
+  await expect(body).toHaveValue("イベントAの下書き");
+  await expect(consent).toBeChecked();
+  await body.fill("公開内容を変更");
+  await expect(consent).not.toBeChecked();
+});
+
+test("#194 #195 opens quick creation details without a sticky footer", async ({page}, testInfo) => {
+  await login(page, studentEmail(testInfo.project.name));
+  await page.getByRole("button", {name: "企画"}).click();
+  await page.getByRole("navigation", {name: "企画管理メニュー"})
+    .getByRole("button", {name: /^企画作成/}).click();
+  await page.getByRole("button", {name: "かんたん作成"}).click();
+  await page.locator("summary").filter({hasText: "詳細設定"}).click();
+  await expect(page.getByLabel("アクセス方法")).toBeVisible();
+  await expect(page.locator(".event-form-foot")).not.toHaveCSS("position", "sticky");
+});
+
+test("student can open the planning dashboard and submit an event plan", async ({
     page,
   }, testInfo) => {
     const eventTitle = `E2E 学生企画 ${testInfo.project.name}`;
@@ -1967,10 +2011,8 @@ test.describe("emulator-backed role flows", () => {
     });
     await submit.click();
     await expect(tools.getByRole("alert")).toBeVisible();
-    await form.getByLabel("タイトル").fill("別の調整");
     await expect(confirm).not.toBeChecked();
-    await confirm.check();
-    await submit.click();
+    await expect(submit).toBeDisabled();
     await expect(tools.getByText("配信対象　有効な申込者全員",{exact:true})).toBeVisible();
     await expect(tools.getByText(new RegExp(escapeRegExp(eventTitle)+" .*開催"))).toBeVisible();
     await tools.getByRole("button",{name:"未回答者に再通知"}).click();
@@ -1980,6 +2022,7 @@ test.describe("emulator-backed role flows", () => {
     await polls.selectOption("");
     await expect(polls.locator("option").filter({hasText:"回答の確認"})).toHaveCount(1);
     await tools.getByRole("button",{name:"入力内容を別のアンケートとして使う"}).click();
+    await form.getByLabel("タイトル").fill("別の調整");
     await expect(submit).toBeDisabled();
   });
 
