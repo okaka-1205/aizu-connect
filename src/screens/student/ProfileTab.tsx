@@ -39,6 +39,7 @@ import type {
 import { AccountDeletionPanel } from "../shared/AccountDeletionPanel";
 import { ProfileEditor } from "./ProfileEditor";
 import { InvitationPreference } from "../shared/EventQuestionnaires";
+import { EventEmailSettings } from "./EventEmailSettings";
 import { WebPushSettings } from "./WebPushSettings";
 
 export function ProfileTab({
@@ -630,6 +631,7 @@ export function ProfileTab({
           <div className="notification-settings-panel">
             <InvitationPreference uid={appUser.uid}/>
             <WebPushSettings/>
+            <EventEmailSettings key={appUser.uid}/>
             {(
               [
                 ["newEvents", "新着イベント"],

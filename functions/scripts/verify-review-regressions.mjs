@@ -1231,6 +1231,78 @@ try {
       2,
     );
   });
+  await check("#223 transactional email checks verified address and delivery state", async () => {
+    const id = "email-notification";
+    const uid = "review-event-email-student";
+    const appId = `${id}_${uid}`;
+    await user(uid);
+    await live(id);
+    await write(`eventApplications/${appId}`, application(id, uid, "confirmed"));
+    const oldLookup = adminAuth.getUser;
+    const oldFrom = process.env.EVENT_EMAIL_FROM;
+    let address = "verified@example.test";
+    let verified = true;
+    adminAuth.getUser = async () => ({email:address,emailVerified:verified});
+    process.env.EVENT_EMAIL_FROM = "notify@example.test";
+    try {
+      const {deliverEventEmail} = requireFunctions("./lib/callables/emailNotifications.js");
+      const context = "https://app.example.test";
+      const configure = (data) => invoke("configureEventEmail",uid,data);
+      const opts = (confirmed, cancelled) =>
+        configure({action:"save",address,confirmed,cancelled});
+      const notice = async (tag, type="application_updated") => {
+        const ref = db.doc("notifications/mail-test-" + tag);
+        await ref.set({type,targetType:"application",targetId:appId,
+          recipientId:uid,applicationStatus:"confirmed",isRead:false,body:"Private answer"});
+        return ref.get();
+      };
+      const sent = [];
+      const send = async (message) => { sent.push(message); return true; };
+      const before = await notice("before-opt-in");
+      await deliverEventEmail(before,context,send);
+      verified = false;
+      await assert.rejects(opts(true,true), {code:"failed-precondition"});
+      verified = true;
+      await opts(true,true);
+      await deliverEventEmail(before,context,send);
+      const first = await notice("first");
+      await Promise.all([deliverEventEmail(first,context,send),deliverEventEmail(first,context,send)]);
+      assert.equal(sent.length,1);
+      assert.equal(sent[0].to, address);
+      assert.equal(sent[0].subject,"参加が確定しました");
+      assert.doesNotMatch(sent[0].text,/Private answer/);
+      assert.equal(new URL(sent[0].text.split("\n").at(-1)).searchParams.get("push"),first.id);
+      await opts(false,false);
+      await deliverEventEmail(await notice("opt-out"),context,send);
+      await opts(true,true);
+      const oldAddress = await notice("changed-address");
+      address = "new-address@example.test";
+      await deliverEventEmail(oldAddress,context,send);
+      assert.equal((await configure({action:"read"})).confirmed,false);
+      assert.equal(sent.length,1);
+      await opts(true,true);
+      await db.doc(`events/${id}`).update({status:"cancelled"});
+      const cancelled = await notice("rejected", "event_cancelled");
+      let attempts = 0;
+      await deliverEventEmail(cancelled,context,async message => {
+        attempts++;
+        assert.equal(message.to,address);
+        assert.equal(message.subject,"イベントが中止になりました");
+        return false;
+      });
+      await deliverEventEmail(cancelled,context,send);
+      assert.equal(attempts,1);
+      assert.equal(sent.length,1);
+      assert.equal((await cancelled.ref.get()).get("isRead"),false);
+      const receipts = await db.collection("eventEmailReceipts").where("uid","==",uid).get();
+      assert.deepEqual(receipts.docs.map(doc => doc.get("state")).sort(),["accepted","rejected"]);
+    } finally {
+      adminAuth.getUser = oldLookup;
+      if (oldFrom === undefined) delete process.env.EVENT_EMAIL_FROM;
+      else process.env.EVENT_EMAIL_FROM = oldFrom;
+    }
+  });
+
   await check("#222 inquiry reply push respects account ownership, preferences and blocks", async () => {
     const id = "inquiry-reply-push";
     const uid = "review-inquiry-push-student";

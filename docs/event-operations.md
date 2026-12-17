@@ -56,3 +56,10 @@ node functions/scripts/migrate-event-review.mjs PROJECT_ID
 2. リリース元のコミット、Firebaseプロジェクト、直前の正常なHostingリリースを記録します。対象は Hosting と Functions の `submitApplication`、`eventQuestionnaires`、`sendPollReminders`、`eventContact`、`configureWebPush`、`dispatchWebPush` です。実際の配備結果と確認時刻を #221 に記録します。
 3. [本番スモークテスト](production-smoke-test.md)の専用アカウントで募集リンクから申込、参加確定、受付まで進みます。追加アンケートの回答と催促、問い合わせ通知から履歴を開く操作も確認します。Web Pushは受信を許可した確認端末で、初回と催促の通知、タップ後の遷移、配信解除を確認します。
 4. 障害時は[運用・障害対応手順](operations-runbook.md)に従います。Hostingは直前の正常リリース、Functionsは正常なコミットを確認し、影響のある対象を戻します。
+
+## イベントのメール通知
+
+- 参加確定と中止を、本人がプロフィールで種類ごとに有効にした場合に送信します。Firebase Authenticationの現在の確認済みアドレスを使用します。アドレス変更後は再同意が必要です。メールはアプリ内通知へのリンクを案内し、回答・連絡本文やイベント名を含めません。
+- 配備候補の送信先サービスは Resend の送信APIです。有効化には、配信ドメインを確認し、Functions の Secret Manager に送信権限だけを持つ `RESEND_API_KEY` を登録します。`EVENT_EMAIL_FROM` に確認済みドメインの送信元を設定すると、新規アプリ内通知を対象に送信が始まります。本番有効化の前に、許可した検証用アドレスで送信・解除・到達・アプリへの遷移を確認します。
+- 送信費用を見積もる際は、確定の受信希望者数と中止の受信希望者数の合計を月・日ごとに集計します。[Resendの料金](https://resend.com/pricing)では無料枠は月3,000通・日100通です。ピーク時に超える場合は有料枠とFirebaseの実行・読み取り費用を確認してから有効化します。
+- アプリは同じ通知を一度だけ送信処理に渡し、送信APIを呼び出した結果を `eventEmailReceipts` に記録します。アドレスは記録しません。APIが拒否した場合や結果が不明な場合もアプリ内通知を残します。APIが受け付けた後のバウンスと到達状況は、配信事業者の管理画面で確認します。
