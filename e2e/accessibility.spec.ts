@@ -397,8 +397,12 @@ test.describe("accessibility", () => {
     await expect(
       page.getByRole("heading", { name: "参加者一覧" }),
     ).toBeVisible();
+    const management = page.getByRole("navigation", { name: "イベント管理" });
+    await management.getByRole("button", { name: "受付", exact: true }).press("Enter");
     await expect(page.getByText("QR受付・6桁受付コード")).toBeVisible();
+    await management.getByRole("button", { name: "活動報告", exact: true }).press("Enter");
     await expect(page.getByLabel("活動報告本文")).toBeVisible();
+    await management.getByRole("button", { name: "回答", exact: true }).press("Enter");
     const surveyToggle = page.locator(".event-survey-results > summary");
     await surveyToggle.focus();
     await page.keyboard.press("Enter");
@@ -410,6 +414,7 @@ test.describe("accessibility", () => {
       await surveyResults.getByRole("button", { name: "回答を再読み込み" }).press("Enter");
     }
     await expect(emptySurvey).toBeVisible();
+    await management.getByRole("button", { name: "活動報告", exact: true }).press("Enter");
     const reportRights = page.getByRole("checkbox", {
       name: /本文・写真の権利を確認し/,
     });

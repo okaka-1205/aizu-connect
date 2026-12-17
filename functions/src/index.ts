@@ -80,7 +80,9 @@ export const markAllNotificationsRead = onCall(
 export {adminManageResource} from "./callables/adminManageResource";
 export {sendChatAttachment} from "./callables/sendChatAttachment";
 export {eventContact, deliverEventNotice} from "./callables/eventContacts";
-export {eventQuestionnaires} from "./callables/eventQuestionnaires";
+export {
+  eventQuestionnaires, sendPollReminders,
+} from "./callables/eventQuestionnaires";
 export {configureWebPush, dispatchWebPush} from "./callables/pushNotifications";
 export {
   syncApprovedEventChange,

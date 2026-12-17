@@ -1016,6 +1016,13 @@ test.describe("emulator-backed role flows", () => {
     await expect(
       page.getByRole("heading", { name: "新しいイベント" }),
     ).toBeVisible();
+    await page.getByRole("button", { name: "かんたん作成" }).click();
+    await expect(page.getByLabel("開始日時")).toBeVisible();
+    await expect(page.getByRole("button", { name: "企画を申請する" })).toBeVisible();
+    await page.getByLabel("活動名").fill("切替の確認");
+    await page.getByRole("button", { name: "手順を分けて入力" }).click();
+    await expect(page.getByLabel("活動名")).toHaveValue("切替の確認");
+    await page.getByLabel("活動名").clear();
     await page.getByRole("button", { name: "勉強会" }).click();
 
     const titleField = page.getByLabel("活動名");
@@ -1162,6 +1169,7 @@ test.describe("emulator-backed role flows", () => {
       .filter({ hasText: eventTitle });
     await expect(submittedEvent.getByText("審査中")).toBeVisible();
     await submittedEvent.getByRole("button", { name: new RegExp(`^${escapeRegExp(eventTitle)}\\s`) }).click();
+    await page.getByRole("navigation", {name:"イベント管理"}).getByRole("button", {name:"回答",exact:true}).click();
     await page.locator(".event-survey-results > summary").click();
     await expect(page.getByRole("region", { name: "開催後アンケートの回答" }).getByText("まだ回答はありません。")).toBeVisible();
     await page.getByRole("button", { name: /団体ホーム/ }).click();
@@ -1528,6 +1536,7 @@ test.describe("emulator-backed role flows", () => {
       .getByRole("button", { name: new RegExp(`^${escapeRegExp(title)}\\s`) })
       .click();
     await failEngagementOperation(page, "loadEventSurveySummary", "immediate");
+    await page.getByRole("navigation", {name:"イベント管理"}).getByRole("button", {name:"回答",exact:true}).click();
     await page.locator(".event-survey-results > summary").click();
     const panel = page.getByRole("region", { name: "開催後アンケートの回答" });
     await expect(panel.getByRole("alert")).toContainText(
@@ -1920,6 +1929,7 @@ test.describe("emulator-backed role flows", () => {
     await page.getByRole("button", {name:/^イベント/}).click();
     await page.getByRole("textbox", {name:"企画したイベントを検索"}).fill(eventTitle);
     await page.getByRole("button", {name:new RegExp(escapeRegExp(eventTitle)+" .* 公開中")}).click();
+    await page.getByRole("navigation", {name:"イベント管理"}).getByRole("button", {name:"回答",exact:true}).click();
     const tools = page.getByRole("region", {name:"募集案内と追加アンケート"});
     await tools.getByText("募集対象と未回答者への案内",{exact:true}).click();
     await expect(tools.getByText(/申込済み .*人・不参加/)).toBeVisible();
@@ -1931,8 +1941,11 @@ test.describe("emulator-backed role flows", () => {
     await form.getByLabel(/回答期限/).fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
     await form.getByLabel("設問",{exact:true}).fill("希望日");
     await form.getByLabel(/選択肢/).fill("月曜\n火曜");
+    await form.getByText("配信内容をプレビュー",{exact:true}).click();
     const confirm = form.getByRole("checkbox");
     const submit = form.getByRole("button", {name:"配信",exact:true});
+    await expect(submit).toBeDisabled();
+    await form.getByRole("combobox",{name:"対象",exact:true}).selectOption("applicants");
     await confirm.check();
     await expect(submit).toBeEnabled();
     // Persist only a mock poll in this browser, with a lost first response.
@@ -1954,15 +1967,18 @@ test.describe("emulator-backed role flows", () => {
     });
     await submit.click();
     await expect(tools.getByRole("alert")).toBeVisible();
-    await form.getByRole("combobox",{name:"対象",exact:true}).selectOption("applicants");
+    await form.getByLabel("タイトル").fill("別の調整");
     await expect(confirm).not.toBeChecked();
     await confirm.check();
     await submit.click();
-    await expect(tools.getByText("配信対象　参加確定・出席済み",{exact:true})).toBeVisible();
+    await expect(tools.getByText("配信対象　有効な申込者全員",{exact:true})).toBeVisible();
     await expect(tools.getByText(new RegExp(escapeRegExp(eventTitle)+" .*開催"))).toBeVisible();
     await tools.getByRole("button",{name:"未回答者に再通知"}).click();
     await expect(tools.getByText(/1人に再通知しました/)).toBeVisible();
     await expect(targets).toHaveValue("draft-id");
+    const polls = tools.getByLabel("追加アンケート",{exact:true});
+    await polls.selectOption("");
+    await expect(polls.locator("option").filter({hasText:"回答の確認"})).toHaveCount(1);
     await tools.getByRole("button",{name:"入力内容を別のアンケートとして使う"}).click();
     await expect(submit).toBeDisabled();
   });
@@ -1985,6 +2001,8 @@ test.describe("emulator-backed role flows", () => {
         name: new RegExp(`^${escapeRegExp(eventTitle)}\\s`),
       })
       .click();
+    const management = page.getByRole("navigation", {name:"イベント管理"});
+    await management.getByRole("button", {name:"受付",exact:true}).click();
     const qrCode = page.locator(".check-in-qr");
     await expect(qrCode).toBeVisible();
     await expect(qrCode).toHaveAttribute("src", /^data:image\/png;base64,/);
@@ -1993,6 +2011,7 @@ test.describe("emulator-backed role flows", () => {
         qrCode.evaluate((image: HTMLImageElement) => image.naturalWidth),
       )
       .toBe(280);
+    await management.getByRole("button", {name:"参加者",exact:true}).click();
     const applicant = page
       .locator(".applicant-row")
       .filter({ hasText: studentName });

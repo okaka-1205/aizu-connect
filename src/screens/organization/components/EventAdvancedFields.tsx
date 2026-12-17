@@ -4,8 +4,10 @@ import type { OrganizationEventEditor } from "../hooks/useOrganizationEventEdito
 
 export function EventAdvancedFields({
   editor,
+  quick = false,
 }: {
   editor: OrganizationEventEditor;
+  quick?: boolean;
 }) {
   const {
     editingEventId,
@@ -33,8 +35,8 @@ export function EventAdvancedFields({
       className="event-form-section event-form-advanced"
       data-event-form-step="3"
       key={editingEventId ?? "new-event"}
-      open
-      hidden={eventFormStep !== 3}
+      open={!quick}
+      hidden={!quick && eventFormStep !== 3}
     >
       <summary>
         <span className="event-form-step">3</span>
@@ -112,6 +114,7 @@ export function EventAdvancedFields({
           </Field>
         </div>
         <button
+          hidden={quick}
           className="secondary-action"
           type="button"
           onClick={() => moveToEventFormStep(2)}

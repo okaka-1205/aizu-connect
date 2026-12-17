@@ -7,8 +7,10 @@ import type { OrganizationEventEditor } from "../hooks/useOrganizationEventEdito
 
 export function EventScheduleFields({
   editor,
+  quick = false,
 }: {
   editor: OrganizationEventEditor;
+  quick?: boolean;
 }) {
   const {
     organizationName,
@@ -56,7 +58,7 @@ export function EventScheduleFields({
       className="event-form-section event-form-collapsible"
       data-event-form-step="2"
       open
-      hidden={eventFormStep !== 2}
+      hidden={!quick && eventFormStep !== 2}
     >
       <summary>
         <span className="event-form-step">2</span>
@@ -68,7 +70,7 @@ export function EventScheduleFields({
       </summary>
       <div className="event-form-section-body">
         <div className="form-grid">
-          <Field label="カテゴリ">
+          <div hidden={quick}><Field label="カテゴリ">
             <select
               value={category}
               onChange={(event) => setCategory(event.target.value)}
@@ -80,6 +82,7 @@ export function EventScheduleFields({
                 ))}
             </select>
           </Field>
+          </div>
           <Field label="定員">
             <input
               type="number"
@@ -133,6 +136,10 @@ export function EventScheduleFields({
               onInput={(event) => setEndAtInput(event.currentTarget.value)}
             />
           </Field>
+        </div>
+        <details className="quick-schedule-options" open={!quick}>
+          <summary>募集期限・開催形式・参加費</summary>
+          <div className="form-grid">
           <Field label="申込・回答訂正の締切（日本時間）">
             <input type="datetime-local" value={applicationDeadlineInput}
               onChange={(event)=>setApplicationDeadlineInput(event.target.value)}/>
@@ -267,6 +274,7 @@ export function EventScheduleFields({
             </Field>
           </div>
         )}
+        </details>
         <div className="form-grid">
           <Field label="開催エリア・場所">
             <input
@@ -285,7 +293,7 @@ export function EventScheduleFields({
             />
           </Field>
         </div>
-        <div className="event-form-step-actions">
+        <div className="event-form-step-actions" hidden={quick}>
           <button
             className="secondary-action"
             type="button"

@@ -114,7 +114,7 @@ import {
   ReportDialog,
 } from "./screens/shared/StudentOverlays";
 import { ApplicationFlow } from "./screens/student/ApplicationFlow";
-import { HomeTab, SearchTab } from "./screens/student/DiscoverTabs";
+import { HomeTab, SearchTab, type StudentPollTask } from "./screens/student/DiscoverTabs";
 import {
   logout,
   refreshAuthToken,
@@ -673,6 +673,20 @@ function App() {
     };
   }, [appUser, firebaseUser, isEmailVerified, setMessage]);
 
+  const [chatReturn, setChatReturn] = useState<{eventId: string; from: "home" | "search"; roomId: string} | null>(null);
+  const openEventChat = (eventId: string) => {
+    const room = chatRooms.find((item) => item.eventId === eventId && item.roomType === "event");
+    if (!room) return undefined;
+    return () => {
+      if (activeTab === "home" || activeTab === "search") {
+        setChatReturn({eventId, from: activeTab, roomId: room.id});
+      }
+      setSelectedEventId(null);
+      selectChatRoom(room.id);
+      setActiveTab("messages");
+    };
+  };
+
   const activeStudentUid =
     appUser?.role === "student" &&
     appUser.status === "active" &&
@@ -682,6 +696,40 @@ function App() {
       : null;
   const [contactNotice,setContactNotice]=useState<{eventId:string;noticeId?:string;messageId?:string;inquiry?:boolean}|null>(null);
   const [pollNotice,setPollNotice]=useState<{eventId:string;noticeId?:string}|null>(null);
+  const [focusedApplication, setFocusedApplication] = useState<EventApplication | null>(null);
+  const [dismissedPushGuide, setDismissedPushGuide] = useState("");
+  const [pollTasks, setPollTasks] = useState<{scope: string; items: StudentPollTask[]}>();
+  const pollEventIds = JSON.stringify([...new Set(applications
+    .filter(app => ["confirmed", "pending", "attended", "waitlisted", "absent"].includes(app.status))
+    .map(app => app.eventId))].slice(0, 30));
+  const pollTaskScope = JSON.stringify([activeStudentUid, pollEventIds]);
+  const pendingPolls = pollTasks?.scope === pollTaskScope ? pollTasks.items : [];
+  const canOpenEventPolls = (eventId: string) => applications.some(app =>
+    app.eventId === eventId && ["confirmed", "pending", "attended", "waitlisted", "absent"].includes(app.status),
+  );
+  useEffect(() => {
+    if (!activeStudentUid || activeTab !== "home" || pollNotice) return;
+    let active = true;
+    const eventIds = JSON.parse(pollEventIds) as string[];
+    const refreshPending = () => {
+      if (!eventIds.length) {
+        setPollTasks({scope: pollTaskScope, items: []});
+        return;
+      }
+      void httpsCallable<{action: string; eventIds: string[]}, StudentPollTask[]>(functions, "eventQuestionnaires")({
+        action: "pendingPolls", eventIds,
+      }).then(({data}) => { if (active) setPollTasks({scope: pollTaskScope, items: data}); })
+        .catch(() => { if (active) setPollTasks({scope: pollTaskScope, items: []}); });
+    };
+    refreshPending();
+    const timer = window.setInterval(refreshPending, 60000);
+    window.addEventListener("focus", refreshPending);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshPending);
+    };
+  }, [activeStudentUid, activeTab, pollEventIds, pollNotice, pollTaskScope]);
   const openContactNotification=(item:NotificationItem)=>{
     if(item.targetId&&item.targetType==="event_poll"){
       setPollNotice({eventId:item.targetId,noticeId:item.noticeId});
@@ -1623,6 +1671,20 @@ function App() {
               events: upcomingEvents,
               recommendedEvent,
               recommendationLabel,
+              pendingPolls,
+              onOpenPoll: (eventId: string, noticeId?: string) => setPollNotice({eventId, noticeId}),
+              onOpenEventChange: (eventId: string) => {
+                setFocusedApplication(applications.find(app => app.eventId === eventId) ?? null);
+                setActiveTab("activity");
+              },
+              showNotificationGuide: Boolean(activeStudentUid && dismissedPushGuide !== activeStudentUid &&
+                !window.localStorage.getItem(`aizu-connect:notification-guide:${activeStudentUid}`) &&
+                (typeof Notification === "undefined" || Notification.permission !== "granted")),
+              onDismissNotificationGuide: () => {
+                if (!activeStudentUid) return;
+                setDismissedPushGuide(activeStudentUid);
+                window.localStorage.setItem(`aizu-connect:notification-guide:${activeStudentUid}`, "1");
+              },
               applications,
               savedEventIds,
               selectedEvent,
@@ -1630,6 +1692,10 @@ function App() {
               setSelectedEventId,
               toggleSaved,
               hasApplied,
+              openEventChat,
+              canOpenEventPolls,
+              pendingPollCount: (eventId: string) => pendingPolls.filter(poll => poll.eventId === eventId).length,
+
               requestApplication: openApplicationDialog,
               isActionLoading,
               setActiveTab,
@@ -1663,6 +1729,10 @@ function App() {
               setSelectedEventId,
               selectedEvent,
               hasApplied,
+              openEventChat,
+              canOpenEventPolls,
+              pendingPollCount: (eventId: string) => pendingPolls.filter(poll => poll.eventId === eventId).length,
+
               requestApplication: openApplicationDialog,
               isActionLoading,
               searchDateFilter,
@@ -1729,7 +1799,7 @@ function App() {
           <Suspense fallback={<DeferredContentLoading />}>
             <ActivityTab
               {...{
-                arrival,
+                arrival: arrival ?? (focusedApplication ? {application: focusedApplication} : null),
                 applications: arrival ? [arrival.application,...applications.filter(a=>a.id!==arrival.application.id)] : applications,
                 activities,
                 userName: appUser.displayName,
@@ -1761,6 +1831,13 @@ function App() {
         )}
         {activeTab === "messages" && (
           <Suspense fallback={<DeferredContentLoading />}>
+            {chatReturn?.roomId === activeRoomId && (
+              <button className="secondary-action" type="button" onClick={() => {
+                setActiveTab(chatReturn.from);
+                setSelectedEventId(chatReturn.eventId);
+                setChatReturn(null);
+              }}>イベント詳細に戻る</button>
+            )}
             <MessagesTab
               rooms={chatRooms}
               hasMoreRooms={hasMoreChatRooms}

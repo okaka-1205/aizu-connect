@@ -16,9 +16,11 @@ import type { OrganizationEventEditor } from "../hooks/useOrganizationEventEdito
 
 export function EventBasicsFields({
   editor,
+  quick = false,
   setNotice,
 }: {
   editor: OrganizationEventEditor;
+  quick?: boolean;
   setNotice: SetNotice;
 }) {
   const {
@@ -51,7 +53,7 @@ export function EventBasicsFields({
       className="event-form-section event-form-collapsible"
       data-event-form-step="1"
       open
-      hidden={eventFormStep !== 1}
+      hidden={!quick && eventFormStep !== 1}
     >
       <summary>
         <span className="event-form-step">1</span>
@@ -62,7 +64,7 @@ export function EventBasicsFields({
         <ChevronRight className="event-form-section-chevron" size={18} />
       </summary>
       <div className="event-form-section-body">
-        <div className="template-picker" aria-label="企画テンプレート">
+        <div hidden={quick} className="template-picker" aria-label="企画テンプレート">
           {eventTemplates.map((template) => (
             <button
               className={templateKey === template.key ? "active" : ""}
@@ -248,6 +250,7 @@ export function EventBasicsFields({
             </div>
           ))}
         </div>
+        <div hidden={quick}>
         <Field label="初心者歓迎度">
           <select
             value={beginnerLevel}
@@ -308,7 +311,8 @@ export function EventBasicsFields({
             <small>JPEG・PNG・WebP / 20MB未満（保存時に自動圧縮）</small>
           </div>
         </div>
-        <button
+        </div>
+        <button hidden={quick}
           className="secondary-action event-form-next"
           type="button"
           onClick={() => moveToEventFormStep(2)}

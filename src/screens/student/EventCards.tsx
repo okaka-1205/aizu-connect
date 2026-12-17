@@ -46,7 +46,6 @@ export function EventCard({
           <h3>{event.title}</h3>
           <p>{event.summary}</p>
           <div className="event-meta">
-            <span>{applicationClosed(event) ? "受付終了" : "申込締切"}　{applicationDeadlineLabel(event)}</span>
             <span>
               <CalendarDays size={14} /> {event.startAtLabel}
               {event.endAtLabel ? ` - ${event.endAtLabel}` : ""}
@@ -54,6 +53,7 @@ export function EventCard({
             <span>
               <MapPin size={14} /> {event.location}
             </span>
+            <span>{applicationClosed(event) ? "受付終了" : "申込締切"}　{applicationDeadlineLabel(event)}</span>
             <span>
               <FileText size={14} /> {event.feeType ?? "無料"}
               {event.feeType === "有料" && event.feeAmount
@@ -136,7 +136,10 @@ export function FeaturedEvent({
           <span className="featured-label">{label}</span>
           <h3>{event.title}</h3>
           <p>
-            <MapPin size={14} /> {event.location} · {event.startAtLabel}
+            <CalendarDays size={14} /> {event.startAtLabel}
+          </p>
+          <p>
+            <MapPin size={14} /> {event.location}
           </p>
           <p>{applicationClosed(event) ? "受付終了" : "申込締切"}　{applicationDeadlineLabel(event)}</p>
           <div className="featured-action">

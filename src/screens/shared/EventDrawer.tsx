@@ -55,6 +55,9 @@ export function EventDrawer({
   isLoading,
   previewMode = false,
   onClose,
+  onOpenChat,
+  showPollShortcut = false,
+  pendingPollCount = 0,
 }: {
   event: AizuEvent;
   applied: boolean;
@@ -63,6 +66,9 @@ export function EventDrawer({
   isLoading: boolean;
   previewMode?: boolean;
   onClose: () => void;
+  onOpenChat?: () => void;
+  showPollShortcut?: boolean;
+  pendingPollCount?: number;
 }) {
   const hasCommerceDisclosure = hasRequiredCommerceDisclosure(event);
   const canApply = Boolean(event.createdBy) && hasCommerceDisclosure && !applicationClosed(event);
@@ -288,6 +294,17 @@ export function EventDrawer({
                 <Compass size={16} /> {event.eventFormat ?? "現地"}
               </span>
             </div>
+            {event.status === "published" && !previewMode && (
+              <div className="detail-secondary-actions event-communication-actions">
+                {showPollShortcut && (
+                  <a href="#event-drawer-questionnaires">
+                    追加アンケート{pendingPollCount > 0 ? `（未回答 ${pendingPollCount}件）` : ""}
+                  </a>
+                )}
+                {onOpenChat && <button type="button" onClick={onOpenChat}>全体チャット</button>}
+                <EventContactButton eventId={event.id} start="inquiries" label="主催者だけに問い合わせる"/>
+              </div>
+            )}
             <section className="detail-section">
               <h3>日時・場所など</h3>
               <dl className="event-guidance-list">
@@ -330,10 +347,10 @@ export function EventDrawer({
                     {event.contactMethod ||
                       "申請後の全体チャットで主催者へ連絡できます"}
                   </dd>
-                  {event.status==="published"&&!previewMode&&<dd><EventContactButton eventId={event.id} start="inquiries" label="主催者だけに問い合わせる"/></dd>}
+
                 </div>
               </dl>
-              {event.status==="published"&&!previewMode&&<EventQuestionnaires key={event.id} eventId={event.id}/>}
+              {event.status==="published"&&!previewMode&&<div id="event-drawer-questionnaires"><EventQuestionnaires key={event.id} eventId={event.id}/></div>}
               <div className="detail-secondary-actions">
                 {event.startAt ? (
                   <a
