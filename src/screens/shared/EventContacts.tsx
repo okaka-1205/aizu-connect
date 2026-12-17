@@ -45,6 +45,7 @@ export function EventContacts({
   start = "notices",
   manager = false,
   initialThread,
+  messageId,
   onThreadViewed,
   onClose,
 }: {
@@ -53,6 +54,7 @@ export function EventContacts({
   start?: "notices" | "inquiries";
   manager?: boolean;
   initialThread?: string;
+  messageId?: string;
   onThreadViewed?: (thread: string) => void;
   onClose: () => void;
 }) {
@@ -69,6 +71,9 @@ export function EventContacts({
   const [cursor, setCursor] = useState<InquiryCursor | null>(null);
   const [nextInquiry, setNextInquiry] = useState<InquiryCursor | null>(null);
   const [loadingThreads, setLoadingThreads] = useState(false);
+  type MessagePage = {title:string;startAt:number|null;replies:Reply[];next:string|null;focus:Reply|null};
+  const [context, setContext] = useState<MessagePage>();
+  const [older, setOlder] = useState<string | null>(null);
   const [replies, setReplies] = useState<Reply[]>([]);
   const [body, setBody] = useState("");
   const [important, setImportant] = useState(false);
@@ -84,7 +89,7 @@ export function EventContacts({
   const [requestId, newRequest] = useState(() => crypto.randomUUID());
   const inquiryAttempt = useRef<{ target: string; text: string; id: string } | undefined>(undefined);
   const action = <T,>(name: string, input: ContactRequest = {}) =>
-    call<T>({ eventId, action: name, ...input });
+    call<T>({ eventId, action: name, personal: !manager, ...input });
   useEffect(() => {
     let current = true;
     setError("");
@@ -98,17 +103,18 @@ export function EventContacts({
         });
     } else {
       if (!manager || thread) {
-        void call<Reply[]>({
-          eventId,
-          action: "inquiryHistory",
-          targetId: thread,
+        const focus = thread === (initialThread ?? "") ? messageId : undefined;
+        setContext(undefined);
+        setOlder(null);
+        void call<MessagePage>({
+          eventId, action: "inquiryPage", targetId: thread, personal: !manager, messageId: focus,
+        }).then((page) => {
+          if (!current) return;
+          setContext(page);
+          setReplies(page.replies);
+          setOlder(page.next);
+          if (focus && !page.focus) setError("通知のメッセージは見つかりませんでした。");
         })
-          .then((value) => {
-            if (current) {
-              setReplies(value);
-              if (thread) threadViewed.current?.(thread);
-            }
-          })
           .catch((e) => {
             if (current) setError(getFirebaseErrorMessage(e));
           });
@@ -117,7 +123,11 @@ export function EventContacts({
     return () => {
       current = false;
     };
-  }, [eventId, manager, noticeId, thread, version, view]);
+  }, [eventId, initialThread, manager, messageId, noticeId, thread, version, view]);
+  useEffect(() => {
+    if (view === "inquiries" && thread && context &&
+      (!messageId || context.focus?.id === messageId)) threadViewed.current?.(thread);
+  }, [view, context, thread, messageId]);
   useEffect(() => {
     if (view !== "inquiries" || !manager) return;
     let active = true;
@@ -217,7 +227,7 @@ export function EventContacts({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="event-tool-row">
-          <h2>{result?.title ?? "イベントの連絡"}</h2>
+          <h2>{(view === "inquiries" ? context?.title : result?.title) ?? "イベントの連絡"}</h2>
           <button type="button" onClick={onClose}>
             閉じる
           </button>
@@ -228,6 +238,7 @@ export function EventContacts({
             disabled={pending}
             aria-pressed={view === "notices"}
             onClick={() => {
+              if (view === "notices") return;
               setBody("");
               setView("notices");
             }}
@@ -239,7 +250,9 @@ export function EventContacts({
             disabled={pending}
             aria-pressed={view === "inquiries"}
             onClick={() => {
+              if (view === "inquiries") return;
               setBody("");
+              setFile(null);
               setView("inquiries");
             }}
           >
@@ -447,6 +460,8 @@ export function EventContacts({
                     value={thread}
                     disabled={pending}
                     onChange={(e) => {
+                      setContext(undefined);
+                      setOlder(null);
                       setReplies([]);
                       setBody("");
                       setThread(e.target.value);
@@ -489,8 +504,15 @@ export function EventContacts({
                     ? "相談者と対応担当者だけが閲覧できます。"
                     : "主催者だけに届きます。送信しても参加申請は行われません。"}
                 </p>
-                {replies.map((reply) => (
+                {context?.startAt && <p>開催日 {new Date(context.startAt).toLocaleString("ja-JP", {timeZone:"Asia/Tokyo"})}</p>}
+                {older && <button type="button" disabled={pending} onClick={() => void run(async () => {
+                  const page = await action<MessagePage>("inquiryPage", {targetId:thread,before:older});
+                  setReplies(rows => [...page.replies, ...rows]);
+                  setOlder(page.next);
+                }, false)}>古いメッセージを読み込む</button>}
+                {(context?.focus ? [context.focus,...replies.filter(r => r.id !== context.focus?.id)] : replies).map((reply) => (
                   <article key={reply.id}>
+                    {context?.focus?.id === reply.id && <small>通知のメッセージ</small>}
                     <strong>{reply.fromOrganizer ? "主催者" : "相談者"}</strong>
                     <p className="event-multiline">{reply.text}</p>
                     {reply.fromOrganizer!==manager&&<button type="button" disabled={pending} onClick={()=>{
@@ -519,7 +541,7 @@ export function EventContacts({
                       onChange={(e) => setBody(e.target.value)}
                     />
                   </label>
-                  <button type="submit" disabled={pending}>
+                  <button type="submit" disabled={pending || !context}>
                     送信
                   </button>
                 </form>

@@ -278,6 +278,7 @@ export function useOrganizationEventEditor({
         },
       };
       beginEditEvent({ ...event, ...proposal, id, status: event.status });
+      if (proposal?.revisionReason) setNotice("変更案の修正依頼　" + proposal.revisionReason, "info");
     } catch (error) {
       setNotice(getFirebaseErrorMessage(error), "error");
     }

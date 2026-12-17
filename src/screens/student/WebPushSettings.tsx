@@ -19,6 +19,9 @@ export function WebPushSettings() {
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [hasPreferences, setHasPreferences] = useState(false);
+  const [base, setBase] = useState(defaults);
+  const [permission, setPermission] = useState<NotificationPermission>("default");
+  const [needsRefresh, setNeedsRefresh] = useState(false);
   const [preferences, setPreferences] = useState(defaults);
   useEffect(() => {
     let active = true;
@@ -28,6 +31,16 @@ export function WebPushSettings() {
       !("serviceWorker" in navigator)
     )
       return;
+    const check = () => {
+      setPermission(Notification.permission);
+      if (Notification.permission !== "granted") {
+        setStatus("");
+        setNeedsRefresh(true);
+      }
+    };
+    check();
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
     void import("firebase/messaging")
       .then(async (sdk) => {
         const supported = await sdk.isSupported();
@@ -36,6 +49,7 @@ export function WebPushSettings() {
         const result = await call({ action: "read", deviceId: device() });
         if (!active) return;
         setRegistered(result.data.registered);
+        setBase(result.data.preferences ?? defaults);
         setPreferences(result.data.preferences ?? defaults);
         setHasPreferences(Boolean(result.data.preferences));
         setLoaded(true);
@@ -45,6 +59,8 @@ export function WebPushSettings() {
       });
     return () => {
       active = false;
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
     };
   }, []);
   const register = async () => {
@@ -53,7 +69,9 @@ export function WebPushSettings() {
     setError("");
     setStatus("");
     try {
-      if ((await Notification.requestPermission()) !== "granted") {
+      const allowed = await Notification.requestPermission();
+      setPermission(allowed);
+      if (allowed !== "granted") {
         setError(
           "ブラウザーの通知が許可されていません。アプリ内で通知を確認できます。",
         );
@@ -72,6 +90,8 @@ export function WebPushSettings() {
       savePushDevice(id);
       const result = await call({ action: "register", deviceId: id, token, preferences });
       setPreferences(result.data.preferences ?? defaults);
+      setBase(result.data.preferences ?? defaults);
+      setNeedsRefresh(false);
       setHasPreferences(true);
       setRegistered(true);
       setStatus("この端末でブラウザー通知を有効にしました。");
@@ -88,6 +108,8 @@ export function WebPushSettings() {
         <p>この環境ではアプリ内で通知を確認できます。</p>
       ) : (
         <>
+          {registered && <p>端末登録済み · {permission === "granted" && !needsRefresh ? "ブラウザー通知許可済み" :
+            "ブラウザーのサイト設定で通知を許可し、この端末を再登録してください。"}</p>}
           <p>通知の種類は、同じアカウントで登録したすべての端末に適用されます。</p>
           {(
             [
@@ -100,7 +122,7 @@ export function WebPushSettings() {
               <input
                 type="checkbox"
                 checked={preferences[id]}
-                disabled={!loaded || busy || (hasPreferences && !registered)}
+                disabled={!loaded || busy || (hasPreferences && (!registered || permission !== "granted" || needsRefresh))}
                 onChange={(e) =>
                   setPreferences((old) => ({ ...old, [id]: e.target.checked }))
                 }
@@ -113,20 +135,26 @@ export function WebPushSettings() {
               type="button"
               disabled={!loaded || busy}
               onClick={() => {
-                if (!registered) {
+                if (!registered || needsRefresh || Notification.permission !== "granted") {
                   void register();
                   return;
                 }
                 setBusy(true);
                 setError("");
                 setStatus("");
-                void call({ action: "savePreferences", deviceId: device(), preferences })
-                  .then(() => setStatus("通知の種類を保存しました。"))
+                void call({ action: "savePreferences", deviceId: device(), preferences, base })
+                  .then(({data}) => {
+                    setPreferences(data.preferences ?? defaults);
+                    setBase(data.preferences ?? defaults);
+                    setStatus("通知の種類を保存しました。");
+                  })
                   .catch((error) => setError(getFirebaseErrorMessage(error)))
                   .finally(() => setBusy(false));
               }}
             >
-              {registered
+              {registered && !needsRefresh && permission === "granted" &&
+              <button type="button" disabled={busy} onClick={() => void register()}>通知の登録を更新</button>}
+            {registered && (needsRefresh || permission !== "granted") ? "この端末を再登録" : registered
                 ? "通知設定を保存"
                 : "この端末でブラウザー通知を受け取る"}
             </button>

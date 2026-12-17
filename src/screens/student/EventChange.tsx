@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { httpsCallable } from "firebase/functions";
 import { functions } from "../../lib/firebase";
 import { getFirebaseErrorMessage } from "../../lib/appLogic";
@@ -15,6 +15,13 @@ export function EventChange({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  const deadline = startAt?.toMillis() ?? 0;
+  useEffect(() => {
+    if (deadline <= now) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.min(deadline - now, 2147483647));
+    return () => window.clearTimeout(timer);
+  }, [deadline, now]);
   if (!application.latestChangeSummary?.length) return null;
   const send = async (choice: "continue" | "decline") => {
     setBusy(true);
@@ -47,7 +54,8 @@ export function EventChange({
         <p>参加継続で回答済みです。</p>
       )}
       {application.changeResponse === "decline" && <p>辞退しました。</p>}
-      {application.latestChangeImportant &&
+      {application.latestChangeImportant && now >= deadline && !application.changeResponse && <p>変更への回答受付は終了しました。</p>}
+      {application.latestChangeImportant && now < deadline &&
         ["pending", "waitlisted", "confirmed"].includes(application.status) && (
           <>
             <button
@@ -69,7 +77,7 @@ export function EventChange({
           </>
         )}
       {error && <p role="alert">{error}</p>}
-      {confirm && (
+      {confirm && now < deadline && (
         <ConfirmDialog
           title="参加を辞退しますか？"
           description="このイベントの参加申請を取り消します。"

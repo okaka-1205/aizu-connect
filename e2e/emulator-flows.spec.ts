@@ -728,8 +728,22 @@ test.describe("emulator-backed role flows", () => {
       expect(response.ok()).toBeTruthy();
       await route.abort("failed");
     });
-    await confirmApplication(page);
-    await expect(page.getByText(/申込の受付記録を確認しました/)).toBeVisible();
+    if (testInfo.project.name === "chromium") {
+      await page.route("**/getApplicationReceipt", route => route.abort("failed"));
+      await confirmApplication(page);
+      await expect(page.getByText(/再試行時に受付状況を確認/)).toBeVisible();
+      await page.unroute("**/getApplicationReceipt");
+      await page.unroute("**/submitApplication");
+      const message = "受付確認後の訂正";
+      await confirmApplication(page, {message});
+      await expect(page.getByText(/現在の入力は未送信/)).toBeVisible();
+      await confirmApplication(page, {message});
+      await expect(page.getByText(/申込の受付記録を確認しました/)).toBeVisible();
+      expect((await readFirestoreDocument(`eventApplications/${applicationId}`)).fields?.participantMessage?.stringValue).toBe(message);
+    } else {
+      await confirmApplication(page);
+      await expect(page.getByText(/申込の受付記録を確認しました/)).toBeVisible();
+    }
     await expect(page.getByRole("heading", { name: "参加履歴" })).toBeVisible();
     const application = page.locator(".application-item").filter({ hasText: title });
     await expect(application.getByText("主催者確認中", { exact: true })).toBeVisible();
@@ -868,6 +882,35 @@ test.describe("emulator-backed role flows", () => {
       const contact = page.getByRole("dialog", {name: "イベントの連絡"});
       await expect(contact.getByText("最初の企画への問い合わせ", {exact: true})).toBeVisible();
       await expect(contact.getByRole("button", {name: "対応済みにする"})).toBeVisible();
+      await expect(contact.getByRole("heading", {name:title})).toBeVisible();
+      if (testInfo.project.name === "chromium") {
+        // #115: intercept publication so this test never sends a real notice.
+        let payload: {file?: unknown} | undefined;
+        await page.route("**/eventContact", async route => {
+          if (route.request().method() !== "POST") return route.continue();
+          const data = route.request().postDataJSON()?.data;
+          if (data.action === "list") {
+            return route.fulfill({json:{result:{title,manager:true,history:[],
+              audiences:{confirmed:{count:1, token:"fixture"}}}}});
+          }
+          if (data.action === "publish") {
+            payload = data;
+            return route.fulfill({json:{result:{count:1}}});
+          }
+          return route.continue();
+        });
+        const notices = contact.getByRole("button", {name:"対象別のお知らせ"});
+        await notices.click();
+        await contact.locator('input[type=file]').setInputFiles({
+          name:"fixture.txt", mimeType:"text/plain", buffer:Buffer.from("dummy"),
+        });
+        await contact.getByRole("button", {name:"個別の問い合わせ"}).click();
+        await notices.click();
+        await contact.getByRole("textbox", {name:"案内",exact:true}).fill("添付なし");
+        await contact.getByRole("button", {name:"この対象に送信"}).click();
+        await expect.poll(() => payload?.file).toBeNull();
+        await page.unroute("**/eventContact");
+      }
       await contact.getByRole("button", {name: "閉じる", exact: true}).click();
       await expect(first).toHaveCount(0);
       await expect(second).toBeVisible();
@@ -1868,6 +1911,60 @@ test.describe("emulator-backed role flows", () => {
     await page.getByRole("button", { name: "保存" }).click();
     await expect(page.getByText("受付は18:00からです。")).toBeVisible();
     await expectNoHorizontalOverflow(page);
+  });
+
+  test("#124 #127 #135 reconfirms poll edits and retains unsaved targets", async ({page}, testInfo) => {
+    testInfo.setTimeout(60000);
+    const eventTitle = `E2E 地域交流会 ${projectVariant(testInfo.project.name)}`;
+    await login(page, organizationEmail(testInfo.project.name));
+    await page.getByRole("button", {name:/^イベント/}).click();
+    await page.getByRole("textbox", {name:"企画したイベントを検索"}).fill(eventTitle);
+    await page.getByRole("button", {name:new RegExp(escapeRegExp(eventTitle)+" .* 公開中")}).click();
+    const tools = page.getByRole("region", {name:"募集案内と追加アンケート"});
+    await tools.getByText("募集対象と未回答者への案内",{exact:true}).click();
+    await expect(tools.getByText(/申込済み .*人・不参加/)).toBeVisible();
+    const targets = tools.getByLabel(/募集案内用ID/);
+    await targets.fill("draft-id");
+    await tools.getByText("追加アンケートを作成",{exact:true}).click();
+    const form = tools.locator("form");
+    await form.getByLabel("タイトル").fill("回答の確認");
+    await form.getByLabel(/回答期限/).fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
+    await form.getByLabel("設問",{exact:true}).fill("希望日");
+    await form.getByLabel(/選択肢/).fill("月曜\n火曜");
+    const confirm = form.getByRole("checkbox");
+    const submit = form.getByRole("button", {name:"配信",exact:true});
+    await confirm.check();
+    await expect(submit).toBeEnabled();
+    // Persist only a mock poll in this browser, with a lost first response.
+    let saved: Record<string, unknown> | undefined;
+    await page.route("**/eventQuestionnaires", async route => {
+      if(route.request().method() !== "POST") return route.continue();
+      const data=route.request().postDataJSON().data;
+      if(data.action==="pollCreate") {
+        if(!saved) {
+          saved={...data, id:data.pollId, eventTitle, startAt:Date.now()};
+          return route.abort("failed");
+        }
+        return route.fulfill({status:409,json:{error:{status:"ALREADY_EXISTS",message:"Published"}}});
+      }
+      if(data.action==="pollGet") return route.fulfill({json:{result:saved}});
+      if(data.action==="pollSummary") return route.fulfill({json:{result:{responses:[],count:1}}});
+      if(data.action==="pollRemind") return route.fulfill({json:{result:{sent:1}}});
+      return route.continue();
+    });
+    await submit.click();
+    await expect(tools.getByRole("alert")).toBeVisible();
+    await form.getByRole("combobox",{name:"対象",exact:true}).selectOption("applicants");
+    await expect(confirm).not.toBeChecked();
+    await confirm.check();
+    await submit.click();
+    await expect(tools.getByText("配信対象　参加確定・出席済み",{exact:true})).toBeVisible();
+    await expect(tools.getByText(new RegExp(escapeRegExp(eventTitle)+" .*開催"))).toBeVisible();
+    await tools.getByRole("button",{name:"未回答者に再通知"}).click();
+    await expect(tools.getByText(/1人に再通知しました/)).toBeVisible();
+    await expect(targets).toHaveValue("draft-id");
+    await tools.getByRole("button",{name:"入力内容を別のアンケートとして使う"}).click();
+    await expect(submit).toBeDisabled();
   });
 
   test("organization can complete participant management and reporting flows", async ({

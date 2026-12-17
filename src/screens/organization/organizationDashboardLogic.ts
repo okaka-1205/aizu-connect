@@ -82,6 +82,16 @@ export function reportAnswers(value: string | boolean | undefined) {
   return value ?? "";
 }
 
+// An event-local reference for matching the two organizer exports.
+// Neither raw account IDs nor display names are used as the exported key.
+export function registrationNumber(eventId: string, studentId: string) {
+  let value = 14695981039346656037n;
+  for (const byte of new TextEncoder().encode(JSON.stringify([eventId, studentId]))) {
+    value = BigInt.asUintN(64, (value ^ BigInt(byte)) * 1099511628211n);
+  }
+  return "R-" + value.toString(36).toUpperCase().padStart(13, "0");
+}
+
 export function participantReport(
   event: AizuEvent,
   applications: EventApplication[],
@@ -95,9 +105,10 @@ export function participantReport(
   ]));
   const records = applications.map((application) => {
     const answers = new Map<string, string>();
-    for (const answer of application.answers ?? []) {
+    const previous = new Set(application.historicalAnswers ?? []);
+    for (const answer of [...previous, ...(application.answers ?? [])]) {
       const current = currentQuestions.get(answer.questionId);
-      const matchesCurrent = current && answerMatchesQuestion(answer, current);
+      const matchesCurrent = !previous.has(answer) && current && answerMatchesQuestion(answer, current);
       const historical =
         !matchesCurrent || (answer.containsSensitiveInfo && !current?.containsSensitiveInfo);
       const key = historical
@@ -112,7 +123,8 @@ export function participantReport(
             options: answer.questionOptions,
             required: false,
           },
-          label: answer.label + "（変更前）",
+          label: answer.label + (!answer.questionType && current?.type === "select"
+            ? "（旧回答・選択肢不明）" : "（変更前）"),
           private: true,
         });
       }
@@ -121,29 +133,39 @@ export function participantReport(
     return { application, answers };
   });
   const visible = [...columns].filter(([, column]) => includePrivate || !column.private);
-  const headers = [
-    "イベント名", "開催日時", "定員", "申請数", "参加者名", "状態", "申請日時",
+  const fixed = [
+    "イベント名", "開催日時", "定員", "申請数", "受付番号", "参加者名", "状態", "申請日時",
     "参加者メッセージ",
-    ...visible.map(([key, column], index) => visible.some(
-      ([other, item]) => other !== key && item.label === column.label,
-    ) ? `${column.label}（列${index + 1}）` : column.label),
-    ...(includePrivate ? ["必要な配慮", "緊急連絡先", "運営メモ"] : []),
   ];
+  const extra = ["必要な配慮", "緊急連絡先", "運営メモ"];
+  const used = new Set([...fixed, ...extra]);
+  const names = new Map(visible.map(([key, {label}]) => {
+    let candidate = label;
+    for (let index = 2; used.has(candidate); index++) candidate = label + "（" + index + "）";
+    used.add(candidate);
+    return [key, candidate];
+  }));
+  const headers = [...fixed, ...names.values(), ...(includePrivate ? extra : [])];
   const summary = visible
     .filter(([, { question }]) => question.type === "select" || question.type === "checkbox")
-    .map(([key, { question, label }]) => {
+    .map(([key, { question }]) => {
+      const label = names.get(key)!;
       const options = question.type === "checkbox" ? ["はい", "いいえ"] : question.options ?? [];
       const counts = new Map(options.map(option => [option, 0]));
       let unanswered = 0;
+      let eligible = 0;
       for (const record of records) {
+        if (!record.answers.has(key)) continue;
+        eligible++;
         const value = record.answers.get(key);
         if (!value) unanswered += 1;
         else counts.set(value, (counts.get(value) ?? 0) + 1);
       }
-      return {question: {...question, label}, counts: [...counts], unanswered};
+      return {question: {...question, label}, counts: [...counts], eligible, unanswered};
     });
   const rows = records.map(({application, answers}) => [
     event.title, event.startAtLabel, event.capacity, event.applicantCount,
+    registrationNumber(event.id, application.studentId),
     application.studentName, applicationStatusLabel(application.status),
     application.createdAt?.toDate?.().toLocaleString("ja-JP", {timeZone:"Asia/Tokyo"}) ?? "",
     application.participantMessage ?? "",
@@ -154,7 +176,9 @@ export function participantReport(
       application.organizerNote ?? "",
     ] : []),
   ]);
-  return { headers, summary, rows };
+  const uncertain = applications.some(a => (a.answers ?? []).some(answer =>
+    !answer.questionType && currentQuestions.get(answer.questionId)?.type === "select"));
+  return { headers, summary, rows, uncertain };
 }
 
 export function downloadParticipantReport(

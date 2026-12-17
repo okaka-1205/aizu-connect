@@ -680,7 +680,7 @@ function App() {
     !isAutoActivatingStudent
       ? appUser.uid
       : null;
-  const [contactNotice,setContactNotice]=useState<{eventId:string;noticeId?:string;inquiry?:boolean}|null>(null);
+  const [contactNotice,setContactNotice]=useState<{eventId:string;noticeId?:string;messageId?:string;inquiry?:boolean}|null>(null);
   const [pollNotice,setPollNotice]=useState<{eventId:string;noticeId?:string}|null>(null);
   const openContactNotification=(item:NotificationItem)=>{
     if(item.targetId&&item.targetType==="event_poll"){
@@ -688,7 +688,7 @@ function App() {
       return true;
     }
     if(!item.targetId||!["event_notice","event_inquiry"].includes(item.targetType??""))return false;
-    setContactNotice({eventId:item.targetId,noticeId:item.noticeId,inquiry:item.targetType==="event_inquiry"});
+    setContactNotice({eventId:item.targetId,noticeId:item.noticeId,messageId:item.inquiryMessageId,inquiry:item.targetType==="event_inquiry"});
     return true;
   };
 
@@ -1887,7 +1887,7 @@ function App() {
           }
         />
       )}
-      {contactNotice&&<EventContacts key={contactNotice.eventId+contactNotice.noticeId} eventId={contactNotice.eventId} noticeId={contactNotice.noticeId} start={contactNotice.inquiry?"inquiries":"notices"} onClose={()=>setContactNotice(null)}/>}
+      {contactNotice&&<EventContacts key={contactNotice.eventId+contactNotice.noticeId} eventId={contactNotice.eventId} noticeId={contactNotice.noticeId} messageId={contactNotice.messageId} start={contactNotice.inquiry?"inquiries":"notices"} onClose={()=>setContactNotice(null)}/>}
       {pollNotice&&<QuestionnaireNotification key={pollNotice.eventId+"_"+pollNotice.noticeId}
         eventId={pollNotice.eventId} selectedId={pollNotice.noticeId} close={()=>setPollNotice(null)}/>}
       {applicationEvent && (

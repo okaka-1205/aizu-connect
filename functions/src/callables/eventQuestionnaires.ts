@@ -124,11 +124,11 @@ const consentingStudents = async (tx: Tx, targets: string[]) => {
 };
 
 export const eventQuestionnaires = onCall(
-  activeCallableOptions,
-  (request) => {
+  {...activeCallableOptions, timeoutSeconds: 300},
+  async (request) => {
     const uid = verifiedUid(request);
     const input = request.data ?? {};
-    return db.runTransaction(async (tx) => {
+    const result = await db.runTransaction(async (tx) => {
       const actor = await activeCreator(tx, uid);
       if (input.action === "preferences") {
         const ref = optIn(uid);
@@ -158,8 +158,13 @@ export const eventQuestionnaires = onCall(
           input,
         );
       }
-      return managePoll(tx, uid, eventId, owner, input);
+      return managePoll(tx, uid, eventId, owner, input, event);
     });
+    if (result && "delivery" in result && result.delivery) {
+      const sent = await deliverPoll(result.delivery);
+      return {ok: true, sent};
+    }
+    return result;
   },
 );
 
@@ -273,10 +278,17 @@ async function manageRecruitment(
       applied,
       notComing,
       missing: missing.length,
+      preview: missing,
       open,
     };
   }
   if (!open) return deny();
+  if (!Array.isArray(input.preview) ||
+    missing.some((id) => !input.preview.includes(id))) {
+    throw new HttpsError(
+      "aborted", "再案内の対象が増えました。対象を再取得して確認してください。",
+    );
+  }
   const day = new Date(Date.now() + 9 * 3600_000)
     .toISOString()
     .slice(0, 10);
@@ -314,6 +326,7 @@ async function manageRecruitment(
  * @param {string} eventId The event document ID.
  * @param {boolean} owner Whether the caller owns the event.
  * @param {object} input The operation and its parameters.
+ * @param {object} event The current published event.
  */
 async function managePoll(
   tx: Tx,
@@ -321,6 +334,7 @@ async function managePoll(
   eventId: string,
   owner: boolean,
   input: Data,
+  event: Data,
 ) {
   const collection = db.collection(`events/${eventId}/polls`);
   const application = owner ?
@@ -336,8 +350,19 @@ async function managePoll(
     audience === "confirmed" ?
       ["confirmed", "attended"].includes(status) :
       countsAsApplicant.includes(status);
+  if (input.action === "pollPreview") {
+    if (!owner) return deny();
+    const list = await roster(tx, eventId);
+    return {
+      confirmed: list.filter((a) => canRead("confirmed", a.status)).length,
+      applicants: list.filter((a) => canRead("applicants", a.status)).length,
+    };
+  }
   const toPoll = (doc: FirebaseFirestore.DocumentSnapshot) => ({
     id: doc.id,
+    eventTitle: event.title,
+    ...(owner ? {pending: Boolean(doc.get("pendingDelivery"))} : {}),
+    startAt: event.startAt?.toMillis() ?? null,
     title: doc.get("title"),
     deadline: doc.get("deadline").toMillis(),
     audience: doc.get("audience"),
@@ -375,6 +400,18 @@ async function managePoll(
   const id = requiredDocumentId(input.pollId);
   const ref = collection.doc(id);
   const current = await tx.get(ref);
+  const delivery = (members: Application[], day = "") => ({
+    delivery: {eventId, pollId: id, ownerId: uid, day,
+      recipients: members.map((member) => member.uid)},
+  });
+  const resume = async () => {
+    if (!owner || !current.exists) return deny();
+    if (!current.get("pendingDelivery")) return {ok: true};
+    const pending = new Set(current.get("pendingDelivery") as string[]);
+    return delivery((await roster(tx, eventId)).filter((a) =>
+      pending.has(notificationId(eventId, id, a.uid))));
+  };
+  if (input.action === "pollResume") return resume();
   if (input.action === "pollCreate") {
     if (!owner) return deny();
     const {deadline, audience} = input;
@@ -396,7 +433,7 @@ async function managePoll(
         JSON.stringify(prepareQuestions(current.get("questions"))) ===
           JSON.stringify(questions)
       ) {
-        return {ok: true};
+        return resume();
       }
       throw new HttpsError(
         "already-exists",
@@ -407,38 +444,15 @@ async function managePoll(
     const targets = (await roster(tx, eventId)).filter((app) =>
       canRead(audience, app.status),
     );
-    if (targets.length > 400) {
-      throw new HttpsError(
-        "resource-exhausted",
-        "配信対象は400人以内にしてください。",
-      );
+    if (targets.length > 5000) {
+      throw new HttpsError("resource-exhausted", "配信対象は5,000人以内です。");
     }
     tx.create(ref, {
-      title,
-      deadline: Timestamp.fromMillis(deadline),
-      audience,
-      questions,
-      createdAt: stamp(),
+      title, deadline: Timestamp.fromMillis(deadline),
+      audience, questions, createdAt: stamp(),
+      pendingDelivery: targets.map((a) => notificationId(eventId, id, a.uid)),
     });
-    for (const app of targets) {
-      tx.create(
-        db.doc(
-          `notifications/poll_${notificationId(eventId, id, app.uid)}`,
-        ),
-        {
-          recipientId: app.uid,
-          targetId: eventId,
-          targetType: "event_poll",
-          noticeId: id,
-          type: "event_poll",
-          title: "イベントの追加アンケート",
-          body: "アプリ内で内容をご確認ください。",
-          isRead: false,
-          createdAt: stamp(),
-        },
-      );
-    }
-    return {ok: true};
+    return delivery(targets);
   }
   const poll = current.data();
   if (!poll || (!owner && !canRead(poll.audience, currentStatus))) {
@@ -506,44 +520,71 @@ async function managePoll(
       count: active.length,
       responses: active.flatMap((app) =>
         data.has(app.uid) ?
-          [{name: app.name, answers: data.get(app.uid)}] :
+          [{name: app.name, studentId: app.uid, answers: data.get(app.uid)}] :
           [],
       ),
     };
   }
   if (!open) return deny();
+  if (poll.pendingDelivery) {
+    throw new HttpsError("aborted", "初回通知の配信を完了してください。");
+  }
   const day = new Date(Date.now() + 9 * 3600_000)
     .toISOString()
     .slice(0, 10);
   const targets = active.filter((app) => !data.has(app.uid));
-  const paths = targets.map((app) =>
-    db.doc(
-      "notifications/poll_reminder_" +
-        notificationId(eventId, id, app.uid, day),
-    ),
-  );
-  if (paths.length > 400) {
-    throw new HttpsError(
-      "resource-exhausted",
-      "配信対象は400人以内にしてください。",
-    );
-  }
-  const previous = paths.length ? await tx.getAll(...paths) : [];
-  let sent = 0;
-  paths.forEach((path, i) => {
-    if (previous[i]?.exists) return;
-    sent++;
-    tx.create(path, {
-      recipientId: targets[i].uid,
-      targetType: "event_poll",
-      targetId: eventId,
-      noticeId: id,
-      type: "event_poll",
-      title: "未回答のアンケートがあります",
-      body: "アプリ内で内容をご確認ください。",
-      isRead: false,
-      createdAt: stamp(),
-    });
-  });
-  return {sent};
+  return delivery(targets, day);
 }
+
+// A failed call can resume the same poll. Each batch re-reads current
+// eligibility, responses and deterministic notification IDs before writing.
+const deliverPoll = async ({
+  eventId, pollId, ownerId, day, recipients,
+}: {
+  eventId: string; pollId: string; ownerId: string;
+  day: string; recipients: string[];
+}) => {
+  const poll = db.doc(`events/${eventId}/polls/${pollId}`);
+  let sent = 0;
+  for (let offset = 0; offset < recipients.length; offset += 150) {
+    const ids = recipients.slice(offset, offset + 150);
+    sent += await db.runTransaction(async (tx) => {
+      await activeCreator(tx, ownerId);
+      const event = await readLiveEvent(tx, eventId, "published");
+      if (event?.get("createdBy") !== ownerId) return deny();
+      const current = await tx.get(poll);
+      if (!current.exists || current.get("deadline").toMillis() <= Date.now()) {
+        return 0;
+      }
+      const paths = ids.map((uid) => db.doc("notifications/" + (day ?
+        "poll_reminder_" + notificationId(eventId, pollId, uid, day) :
+        "poll_" + notificationId(eventId, pollId, uid))));
+      const [apps, previous, answers] = await Promise.all([
+        tx.getAll(...ids.map((id) =>
+          db.doc(`eventApplications/${eventId}_${id}`))),
+        tx.getAll(...paths),
+        tx.getAll(...ids.map((id) => poll.collection("pollResponses").doc(id))),
+      ]);
+      let count = 0;
+      const statuses = current.get("audience") === "confirmed" ?
+        ["confirmed", "attended"] : countsAsApplicant;
+      ids.forEach((uid, i) => {
+        if (previous[i].exists || answers[i].exists ||
+          apps[i].get("studentId") !== uid ||
+          apps[i].get("eventId") !== eventId ||
+          !statuses.includes(apps[i].get("status"))) return;
+        tx.create(paths[i], {
+          recipientId: uid, targetId: eventId, targetType: "event_poll",
+          noticeId: pollId, type: "event_poll",
+          title: day ? "未回答のアンケートがあります" : "イベントの追加アンケート",
+          body: "アプリ内で内容をご確認ください。",
+          isRead: false, createdAt: stamp(),
+        });
+        count++;
+      });
+      return count;
+    });
+  }
+  if (!day) await poll.update({pendingDelivery: FieldValue.delete()});
+  return sent;
+};

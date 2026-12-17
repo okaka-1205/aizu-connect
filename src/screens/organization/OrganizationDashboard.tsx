@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -172,6 +173,12 @@ export function OrganizationDashboard({
     userId: appUser.uid,
     setNotice,
   });
+  const [proposals, setProposals] = useState<Record<string, AizuEvent>>({});
+  useEffect(() => onSnapshot(query(collection(db, "eventRevisions"),
+    where("createdBy", "==", appUser.uid)), snapshot =>
+    setProposals(Object.fromEntries(snapshot.docs.map(row => [row.id, row.data() as AizuEvent]))),
+    () => setNotice("変更案の状態を取得できませんでした。", "error")
+  ), [appUser.uid, setNotice]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [inquiryNotifications, setInquiryNotifications] = useState<NotificationItem[]>([]);
   const [openedInquiry, setOpenedInquiry] = useState<NotificationItem | null>(null);
@@ -406,20 +413,41 @@ export function OrganizationDashboard({
     );
   }, [appUser.uid, notificationQueryLimit, setNotice]);
 
-  useEffect(() => onSnapshot(
-    query(
-      collection(db, "notifications"),
+  const [inquiryOpen, setInquiryOpen] = useState(false);
+  const [inquiryLimit, setInquiryLimit] = useState(25);
+  const [inquiryCount, setInquiryCount] = useState<number>();
+  useEffect(() => {
+    const unread = query(collection(db, "notifications"),
       where("recipientId", "==", appUser.uid),
       where("targetType", "==", "event_inquiry"),
-      where("isRead", "==", false),
-    ),
-    (snapshot) => setInquiryNotifications(
-      snapshot.docs
-        .map((item) => ({...item.data(), id: item.id}) as NotificationItem)
-        .sort((a, b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt)),
-    ),
-    () => setNotice("個別問い合わせの通知を取得できませんでした。", "error"),
-  ), [appUser.uid, setNotice]);
+      where("isRead", "==", false));
+    let generation = 0;
+    const failed = () => setNotice("個別問い合わせの通知を取得できませんでした。", "error");
+    const count = () => {
+      const request = ++generation;
+      void getCountFromServer(unread).then(result => {
+        if (generation === request) setInquiryCount(result.data().count);
+      }).catch(() => {if (generation === request) failed();});
+    };
+    const size = inquiryOpen ? inquiryLimit : 1;
+    const stop = onSnapshot(query(unread, orderBy("createdAt","desc"), limit(size)), snapshot => {
+      setInquiryNotifications(inquiryOpen ? snapshot.docs.map(item =>
+        ({...item.data(), id:item.id}) as NotificationItem) : []);
+      if (snapshot.size < size && !snapshot.metadata.fromCache) {
+        generation++;
+        setInquiryCount(snapshot.size);
+      } else count();
+    }, failed);
+    // Another tab can mark an item outside the visible page as read.
+    const timer = window.setInterval(() => {if (!document.hidden) count();}, 60000);
+    window.addEventListener("focus", count);
+    return () => {
+      generation++;
+      stop();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", count);
+    };
+  }, [appUser.uid, inquiryLimit, inquiryOpen, setNotice]);
 
   useEffect(() => {
     setParticipantQueryLimit(50);
@@ -755,19 +783,22 @@ export function OrganizationDashboard({
             onMessages={openManagedMessages}
             onSettings={() => showOrganizationView("settings")}
           />
-          <details className="event-tool">
-            <summary>個別問い合わせ（未読 {inquiryNotifications.length} 件）</summary>
-            {inquiryNotifications.map((item) => (
+          <details className="event-tool" onToggle={event => {
+            setInquiryOpen(event.currentTarget.open);
+            if (!event.currentTarget.open) setInquiryLimit(25);
+          }}>
+            <summary>個別問い合わせ（未読 {inquiryCount ?? "…"} 件）</summary>
+            {inquiryOpen && inquiryNotifications.map((item) => (
               <div key={item.id} className="event-tool-row">
                 <button type="button" onClick={() => setOpenedInquiry(item)}>
                   {item.eventTitle ?? events.find((event) => event.id === item.targetId)?.title ?? item.title}
                   {" · "}{item.createdAt?.toDate().toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})}
                 </button>
-                {!item.inquiryThreadId && (
-                  <button type="button" onClick={() => void markInquiryRead(item)}>既読にする</button>
-                )}
+                <button type="button" onClick={() => void markInquiryRead(item)}>既読にする</button>
               </div>
             ))}
+            {inquiryOpen && (inquiryCount ?? 0) > inquiryLimit &&
+              <button type="button" onClick={() => setInquiryLimit(n => n + 25)}>古い未読をさらに表示</button>}
           </details>
           <StaffAssignments uid={appUser.uid} onEdit={editManagedEvent} onChat={eventId=>{
             selectOrganizationChatRoom("event_"+eventId);showOrganizationView("messages");
@@ -886,6 +917,11 @@ export function OrganizationDashboard({
                             {event.startAtLabel} · {event.location}
                           </small>
                         </span>
+                        {proposals[event.id] && <small>
+                          {proposals[event.id]?.status === "revision_required"
+                            ? "変更案の修正依頼　" + proposals[event.id]?.revisionReason
+                            : "変更案を審査中"}
+                        </small>}
                         <em className={`status-label ${event.status}`}>
                           {event.status === "published"
                             ? "公開中"
@@ -1100,6 +1136,9 @@ export function OrganizationDashboard({
               )}
             </div>
           </div>
+          {selectedEvent && proposals[selectedEvent.id]?.revisionReason && (
+            <p className="revision-reason-banner">変更案の修正依頼　{proposals[selectedEvent.id]?.revisionReason}</p>
+          )}
           {selectedEvent?.revisionReason && (
             <div className="revision-reason-banner">
               <Flag size={16} />
@@ -1271,7 +1310,10 @@ export function OrganizationDashboard({
                       <strong>{application.studentName}</strong>
                       {application.latestChangeImportant&&<small>{
                         application.changeResponse==="continue"?"変更後も参加":
-                        application.changeResponse==="decline"?"変更により辞退":"変更への回答待ち"
+                        application.changeResponse==="decline"?"変更により辞退":
+                        ["pending","waitlisted","confirmed"].includes(application.status) &&
+                          selectedEvent?.status === "published" && (selectedEvent.startAt?.toMillis() ?? 0) > Date.now()
+                          ? "変更への回答待ち" : "変更への回答受付終了"
                       }</small>}
                       <small>
                         {applicationStatusLabel(application.status)}
@@ -1610,6 +1652,7 @@ export function OrganizationDashboard({
           manager
           start="inquiries"
           initialThread={openedInquiry.inquiryThreadId}
+          messageId={openedInquiry.inquiryMessageId ?? openedInquiry.id.match(/^inquiry_([a-f0-9]{48})$/)?.[1]}
           onThreadViewed={(thread) => {
             if (thread === openedInquiry.inquiryThreadId &&
               inquiryNotifications.some((item) => item.id === openedInquiry.id)) {

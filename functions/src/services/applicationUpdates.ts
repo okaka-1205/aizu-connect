@@ -51,7 +51,7 @@ export const processApplicationUpdate = async (
         transaction.update(context.event.ref, {
           applicantCount:
             Math.max(0, Number(eventData.applicantCount ?? 0)) + 1,
-          updatedAt: FieldValue.serverTimestamp(),
+          capacityUpdatedAt: FieldValue.serverTimestamp(),
         });
       }
       transaction.create(receiptRef, {

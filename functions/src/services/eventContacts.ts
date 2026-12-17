@@ -142,7 +142,10 @@ const context = async (
 };
 
 const inquiry = async (ctx: Context, action: string) => {
-  const {tx, uid, manager, eventId, owner, actor, input} = ctx;
+  const {tx, uid, eventId, owner, actor, input} = ctx;
+  const personal = input.personal === true;
+  if (personal && (actor.role !== "student" || owner === uid)) throw denied();
+  const manager = ctx.manager && !personal;
   const own = inquiries(eventId).doc(uid);
   if (action === "inquiries") {
     const toThread = (doc: FirebaseFirestore.DocumentSnapshot) => ({
@@ -193,8 +196,36 @@ const inquiry = async (ctx: Context, action: string) => {
       db.doc(`userBlocks/${target}_${owner}`),
       db.doc(`userBlocks/${owner}_${target}`),
     );
-  if (manager && !thread.exists) throw denied();
+  if (manager && !thread.exists) {
+    throw new HttpsError("not-found", "この問い合わせは削除されました。");
+  }
   const messages = ref.collection("messages");
+  if (action === "inquiryPage") {
+    let query = messages.orderBy("createdAt", "desc")
+      .orderBy(FieldPath.documentId(), "desc").limit(101);
+    if (input.before) {
+      const cursor = await tx.get(
+        messages.doc(requiredDocumentId(input.before)),
+      );
+      if (!cursor.exists) throw invalid();
+      query = query.startAfter(cursor);
+    }
+    const page = await tx.get(query);
+    const rows = page.docs.slice(0, 100).reverse();
+    const toReply = (d: FirebaseFirestore.DocumentSnapshot) => ({
+      id: d.id, text: d.get("text"), fromOrganizer: d.get("fromOrganizer"),
+    });
+    const focus = input.messageId ?
+      await tx.get(messages.doc(requiredDocumentId(input.messageId))) : null;
+    return {
+      title: ctx.title,
+      startAt: (await tx.get(db.doc("events/" + eventId)))
+        .get("startAt")?.toMillis() ?? null,
+      replies: rows.map(toReply),
+      next: page.size > 100 ? rows[0].id : null,
+      focus: focus?.exists ? toReply(focus) : null,
+    };
+  }
   if (action === "inquiryHistory") {
     const page = await tx.get(
       messages.orderBy("createdAt", "desc").limit(100),
@@ -290,6 +321,7 @@ const inquiry = async (ctx: Context, action: string) => {
     type: "event_inquiry",
     targetType: "event_inquiry",
     targetId: eventId,
+    inquiryMessageId: messageId,
     ...(!manager ? {inquiryThreadId: target, eventTitle: ctx.title} : {}),
     title: manager ?
       "主催者から返信が届きました" :
@@ -322,6 +354,7 @@ export async function handleEventContact(
     case "remind":
       return updateNotice(ctx, input.action);
     case "inquiries":
+    case "inquiryPage":
     case "inquiryHistory":
     case "inquirySend":
     case "reportInquiry":

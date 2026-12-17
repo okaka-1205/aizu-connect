@@ -75,7 +75,14 @@ export const configureWebPush = onCall(activeCallableOptions, (request) => {
       if (snapshot.get("uid") !== uid) {
         throw new HttpsError("failed-precondition", "この端末を登録し直してください。");
       }
-      const value = newPreferences();
+      const base = request.data?.base;
+      if (!kinds.every((kind) => typeof base?.[kind] === "boolean")) {
+        throw new HttpsError("aborted", "設定を再読み込みしてください。");
+      }
+      const value = Object.fromEntries(kinds.map((kind) => [
+        kind, preferences[kind] === base[kind] ?
+          previous.get(kind) ?? base[kind] : preferences[kind],
+      ]));
       tx.set(pref, value);
       return {registered: true, preferences: value};
     }

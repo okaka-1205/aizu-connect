@@ -31,7 +31,7 @@ describe("organization dashboard logic", () => {
       id:String(n),studentName:`参加者 ${n}`,
       status:n<10?"confirmed":"pending",
       answers:[
-        {questionId:"route",label:"送迎",value:n<30?"希望する":n<50?"希望しない":""},
+        {questionId:"route",label:"送迎",questionType:"select",questionOptions:["希望する","希望しない"],value:n<30?"希望する":n<50?"希望しない":""},
         {questionId:"private",label:"配慮に関する質問",value:"非公開の回答"},
       ],
       emergencyContact:"連絡先",
@@ -115,6 +115,29 @@ describe("organization dashboard logic", () => {
     });
     downloadParticipantReport(event, rows, true);
     expect(await exported!.text()).toContain('"昼食希望（変更前）"');
+  });
+
+  it("#125 #129–131 matches only known versions with unique, stable columns", () => {
+    const event = {id:"event", applicationQuestions:[
+      {id:"q",label:"参加者名",type:"select",options:["A","B"]},
+      {id:"q2",label:"参加者名（2）",type:"checkbox"},
+    ]} as AizuEvent;
+    const old = {questionId:"q",label:"参加者名",value:"A"};
+    const answer = {...old, questionType:"select", questionOptions:["A","B"]};
+    const rows = [
+      {studentId:"a",studentName:"同名",answers:[old]},
+      {studentId:"b",studentName:"同名",answers:[answer]},
+      {studentId:"c",answers:[{...answer,value:""}]},
+      {studentId:"d",historicalAnswers:[{...answer,questionOptions:["A","C"]}]},
+    ] as EventApplication[];
+    const report = participantReport(event,rows,true);
+    expect(report.uncertain).toBe(true);
+    expect(report.summary[0]).toMatchObject({eligible:2,unanswered:1,counts:[["A",1],["B",0]]});
+    expect(report.summary.every(s=>report.headers.includes(s.question.label))).toBe(true);
+    expect(new Set(report.headers).size).toBe(report.headers.length);
+    const key = report.headers.indexOf("受付番号");
+    expect(new Set(report.rows.map(row=>row[key])).size).toBe(4);
+    expect(participantReport(event,rows.slice(1)).rows[0]?.[key]).toBe(report.rows[1]?.[key]);
   });
 
   it("filters and orders events without mutating the source", () => {

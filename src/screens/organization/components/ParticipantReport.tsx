@@ -108,14 +108,16 @@ function ReportDialog({
               />
               要配慮の回答、変更前の設問、配慮事項、緊急連絡先、運営メモを含める
             </label>
+            {report.uncertain && <p>保存時の選択肢が不明な旧回答は現行の集計から除外しています。変更前の設問を含めると確認できます。</p>}
             <small>出力列　{report.headers.join("、")}</small>
             <h3>回答集計（{targets.length}件）</h3>
             {!report.summary.length && (
               <small>集計対象の選択式・確認チェックはありません。</small>
             )}
-            {report.summary.map(({ question, counts, unanswered }) => (
+            {report.summary.map(({ question, counts, eligible, unanswered }) => (
               <div className="report-breakdown" key={question.id}>
                 <strong>{question.label}</strong>
+                <span>対象 {eligible}人・対象外または不明 {targets.length - eligible}人</span>
                 {counts.map(([label, value]) => (
                   <span key={label}>
                     {label} {value}人

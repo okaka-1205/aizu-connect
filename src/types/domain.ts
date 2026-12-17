@@ -115,6 +115,7 @@ export type AizuEvent = {
   atmosphere?: string;
   organizerDescription?: string;
   organizerExperience?: string;
+  publicationHold?: string;
   revisionReason?: string;
   reviewNote?: string;
   reviewedBy?: string;
@@ -175,6 +176,7 @@ export type EventApplication = {
   waitlistPosition?: number;
   waitlistSequence?: number;
   answers?: ApplicationAnswer[];
+  historicalAnswers?: ApplicationAnswer[];
   answerVersion?: number;
   eventRevision?: number;
   latestChangeRevision?: number;
@@ -256,6 +258,7 @@ export type NotificationItem = {
   targetId?: string;
   noticeId?: string;
   inquiryThreadId?: string;
+  inquiryMessageId?: string;
   eventTitle?: string;
   createdAt?: Timestamp;
 };

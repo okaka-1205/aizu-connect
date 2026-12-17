@@ -5,14 +5,16 @@ import {readLiveApplication, readLiveEvent} from "./resourceLifecycle";
 export const processUnavailableApplication = async (
   applicationId: string,
   eventId: string,
-  status: "cancelled" | "unpublished",
+  status: "cancelled" | "unpublished" | "published",
+  cycle?: string,
 ) =>
   db.runTransaction(async (transaction) => {
     const context = await readLiveApplication(transaction, applicationId);
     if (
       !context ||
       context.event.id !== eventId ||
-      context.event.data()?.status !== status
+      context.event.data()?.status !== status ||
+      (cycle && context.event.get("publicationCycle") !== cycle)
     ) {
       return;
     }
@@ -20,13 +22,33 @@ export const processUnavailableApplication = async (
     if (!["pending", "waitlisted", "confirmed"].includes(application.status)) {
       return;
     }
+    const cycleId = context.event.get("publicationCycle");
+    const round = status !== "cancelled" && cycleId ? "_" + cycleId : "";
     const notificationRef = db.doc(
-      `notifications/event_unavailable_${eventId}_${status}_${applicationId}`,
+      `notifications/event_unavailable_${eventId}_${status}` +
+      `${round}_${applicationId}`,
     );
     const notification = await transaction.get(notificationRef);
     const eventData = context.event.data()!;
     if (status === "cancelled") {
       transaction.update(context.application.ref, {status: "cancelled"});
+    }
+    if (status === "published") {
+      if (!notification.exists &&
+        !(application.createdAt?.toMillis() >
+          eventData.reviewedAt?.toMillis())) {
+        transaction.create(notificationRef, {
+          recipientId: application.studentId,
+          type: "event_restored",
+          title: "イベントの公開が再開されました",
+          body: `「${eventData.title}」の開催情報をご確認ください。`,
+          targetType: "application",
+          targetId: applicationId,
+          isRead: false,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      }
+      return;
     }
     if (!notification.exists) {
       transaction.create(notificationRef, {

@@ -17,7 +17,7 @@ type Result = "pending" | "waitlisted" | "updated" | "received";
 // A failed POST may have committed. Check only this account's server record,
 // never a cached result or a different user's classroom/session.
 async function findReceipt(eventId: string) {
-  const call = httpsCallable<{eventId:string},Pick<EventApplication,"status"|"lastAnswerRequest">|null>(
+  const call = httpsCallable<{eventId:string},Pick<EventApplication,"status"|"lastAnswerRequest"|"answerVersion">|null>(
     functions,"getApplicationReceipt",
   );
   return (await call({eventId})).data;
@@ -41,7 +41,8 @@ export function ApplicationFlow({
   const [error, setError] = useState("");
   const [unavailable, setUnavailable] = useState(false);
   const pending = useRef(false);
-  const uncertain = useRef<string | null>(null);
+  const uncertain = useRef<{id:string; payload:string} | null>(null);
+  const [recoveredVersion, setRecoveredVersion] = useState<number>();
   const mounted = useRef(false);
   const id = initialEvent.id;
   useEffect(() => {
@@ -69,14 +70,26 @@ export function ApplicationFlow({
     setBusy(true);
     setError("");
     const active = () => mounted.current && auth.currentUser?.uid === userId;
+    const payload = JSON.stringify([event.revision ?? 0, details]);
     const recover = async () => {
       const record = await findReceipt(id);
       if (!active()) return true;
       if (
         record &&
-        (!editing || record.lastAnswerRequest === uncertain.current)
+        (!editing || record.lastAnswerRequest === uncertain.current?.id)
       ) {
-        onSuccess(editing ? "updated" : "received");
+        if (payload !== uncertain.current?.payload ||
+          (record.lastAnswerRequest && record.lastAnswerRequest !== uncertain.current?.id)) {
+          if (record.lastAnswerRequest === uncertain.current?.id && record.answerVersion) {
+            setRecoveredVersion(record.answerVersion);
+            uncertain.current = null;
+            setError("前回分は保存済みです。現在の入力は未送信です。内容を確認し、もう一度送信すると訂正できます。");
+          } else {
+            setError("別の申込が保存されています。現在の入力は未送信です。活動ページで保存内容を確認してください。");
+          }
+          return true;
+        }
+        onSuccess(editing || recoveredVersion ? "updated" : "received");
         return true;
       }
       uncertain.current = null;
@@ -103,14 +116,14 @@ export function ApplicationFlow({
           eventId: id,
           eventRevision: event.revision ?? 0,
           requestId,
-          ...(editing ? { editVersion: editing.answerVersion ?? 0 } : {}),
+          ...(editing || recoveredVersion ? { editVersion: recoveredVersion ?? editing?.answerVersion ?? 0 } : {}),
         });
-        if (active()) onSuccess(result.data.status);
+        if (active()) onSuccess(recoveredVersion && !editing ? "received" : result.data.status);
       } catch (failure) {
         if (!active()) return;
         const recovery = getApplicationSubmissionError(failure);
         if (recovery.showActivity) {
-          uncertain.current = requestId;
+          uncertain.current = {id: requestId, payload};
           if (await recover()) return;
           setError(
             "受付記録を確認できません。入力内容はそのままです。通信を確認して再送してください。",

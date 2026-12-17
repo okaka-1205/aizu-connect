@@ -67,6 +67,7 @@ export function ApplicationDialog({
         if (question && value !== undefined && answerMatchesQuestion({
           questionId: oldQuestion.id,
           label: oldQuestion.label,
+          containsSensitiveInfo: oldQuestion.containsSensitiveInfo,
           questionType: oldQuestion.type,
           questionOptions: oldQuestion.options,
           value,
@@ -89,11 +90,13 @@ export function ApplicationDialog({
     Number(event.applicantCount ?? 0) >= Number(event.capacity ?? 0);
   const hasSensitiveQuestionAnswer = (event.applicationQuestions ?? []).some(
     (question) => {
-      if (question.containsSensitiveInfo !== true) return false;
       const value = customAnswers[question.id];
+      if (!question.containsSensitiveInfo &&
+        ![...(editing?.answers ?? []), ...(editing?.historicalAnswers ?? [])].some(old =>
+          old.containsSensitiveInfo && old.questionId === question.id && old.value === value)) return false;
       return typeof value === "string"
         ? value.trim().length > 0
-        : value === true;
+        : typeof value === "boolean";
     },
   );
   const requiresSensitiveInfoConsent =
@@ -238,6 +241,8 @@ export function ApplicationDialog({
             </button>
           </div>
 
+          {editing?.answers?.some(a => !(event.applicationQuestions ?? []).some(q => answerMatchesQuestion(a,q))) &&
+            <p className="application-policy">変更・削除された設問や以前の選択肢を確認できない回答は自動入力しません。旧回答は変更前の記録として主催者が確認できます。現在の設問に改めて回答してください。</p>}
           {changed && <div role="alert" className="application-policy">募集内容が変更されました。最新の設問と回答をご確認ください。<button type="button" onClick={reviewChanges}>最新の募集を確認する</button></div>}
           {!simple && <nav className="application-progress" aria-label="参加申請の手順">
             {([1, 2, 3] as const).map((step) => (

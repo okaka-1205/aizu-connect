@@ -223,6 +223,7 @@ export function AdminDashboard({ onLogout }: { onLogout: () => void }) {
                       <small>
                         {event.organizationName} · {event.startAtLabel}
                       </small>
+                      {event.publicationHold && <p role="alert">公開停止中（{event.publicationHold}）。承認すると再公開されます。</p>}
                       {eventRiskFlags(event).length > 0 && (
                         <div className="risk-chip-row">
                           {eventRiskFlags(event).map((risk) => (
@@ -252,7 +253,9 @@ export function AdminDashboard({ onLogout }: { onLogout: () => void }) {
                         onClick={() =>
                           setConfirmation({
                             title: "イベントを公開しますか？",
-                            description: `「${event.title}」を学生向けのイベント一覧へ公開します。`,
+                            description: event.publicationHold
+                              ? `公開停止理由「${event.publicationHold}」を確認し、「${event.title}」の公開を再開しますか？`
+                              : `「${event.title}」を学生向けのイベント一覧へ公開します。`,
                             confirmLabel: "公開する",
                             action: () => approveEvent(event),
                           })

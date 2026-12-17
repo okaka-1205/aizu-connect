@@ -13,17 +13,16 @@ export const readWaitingApplications = async (
   const waiting = db.collection("eventApplications")
     .where("eventId", "==", eventId)
     .where("status", "==", "waitlisted");
-  const ordered = await tx.get(
-    waiting.orderBy("waitlistSequence").select().limit(limit),
-  );
-  if (ordered.size === limit) return ordered.docs;
-  // Some applications predate the sequence field.
-  const oldest = await tx.get(
-    waiting.orderBy("createdAt").select().limit(limit),
-  );
-  const seen = new Set(ordered.docs.map((doc) => doc.id));
-  return ordered.docs.concat(oldest.docs.filter((doc) => !seen.has(doc.id)))
-    .slice(0, limit);
+  // Legacy rows predate the allocator. Merge the two bounded ordered
+  // queries, including legacy candidates even if the sequence page is full.
+  const [ordered, oldest] = await Promise.all([
+    tx.get(waiting.orderBy("waitlistSequence").select().limit(limit)),
+    tx.get(waiting.orderBy("createdAt")
+      .select("waitlistSequence").limit(limit)),
+  ]);
+  const legacy = oldest.docs.filter((doc) =>
+    doc.get("waitlistSequence") === undefined);
+  return legacy.concat(ordered.docs).slice(0, limit);
 };
 
 export const promoteWaitingApplication = (
@@ -57,7 +56,7 @@ export const fillAvailableCapacity = async (eventId: string) => {
       }
       tx.update(event.ref, {
         applicantCount: occupied + waiting.length,
-        updatedAt: FieldValue.serverTimestamp(),
+        capacityUpdatedAt: FieldValue.serverTimestamp(),
       });
       return slots > waiting.length && waiting.length === waitlistBatchSize;
     });
@@ -73,7 +72,7 @@ export const releaseApplicationCapacity = async (
   const event = await transaction.get(eventRef);
   if (!event.exists || event.data()?.status === "cancelled") return;
   const start = event.get("startAt")?.toMillis();
-  const [next] = start > Date.now() ?
+  const [next] = event.get("status") === "published" && start > Date.now() ?
     await readWaitingApplications(transaction, eventRef.id, 1) : [];
   if (next) {
     promoteWaitingApplication(transaction, next);
@@ -83,7 +82,7 @@ export const releaseApplicationCapacity = async (
         0,
         Number(event.data()?.applicantCount ?? 0) - 1,
       ),
-      updatedAt: FieldValue.serverTimestamp(),
+      capacityUpdatedAt: FieldValue.serverTimestamp(),
     });
   }
 };

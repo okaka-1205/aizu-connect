@@ -102,7 +102,7 @@ await check("#77 invitations respect opt-in and response state", async () => {
   assert.equal(preview.applied,2);
   assert.equal(preview.missing,1);
   await withEvent(other,"eventQuestionnaires",{action:"recruitmentDecline"});
-  assert.equal((await withEvent(owner,"eventQuestionnaires",{action:"recruitmentRemind"})).sent,0);
+  assert.equal((await withEvent(owner,"eventQuestionnaires",{action:"recruitmentRemind",preview:preview.preview})).sent,0);
 });
 
 await check("#87 private additional poll supports multiple dates and an edited answer", async () => {

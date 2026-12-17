@@ -1,3 +1,4 @@
+import { registrationNumber } from "../organization/organizationDashboardLogic";
 import { useEffect, useState } from "react";
 import { applicationStatusLabel } from "./applicationStatus";
 import type { EventApplication } from "../../types/domain";
@@ -24,6 +25,7 @@ type Recruitment = {
   applied: number;
   notComing: number;
   missing: number;
+  preview: string[];
   open: boolean;
 };
 type Access = {
@@ -38,6 +40,9 @@ type Query = {
   options: string[];
 };
 type Poll = {
+  pending?: boolean;
+  eventTitle: string;
+  startAt: number | null;
   id: string;
   title: string;
   deadline: number;
@@ -47,7 +52,7 @@ type Poll = {
 type Value = string | string[];
 type Responses = {
   count: number;
-  responses: { name: string; answers: Value[] }[];
+  responses: { studentId: string; name: string; answers: Value[] }[];
 };
 const format = new Intl.DateTimeFormat("ja-JP", {
   timeZone: "Asia/Tokyo",
@@ -161,6 +166,11 @@ export function EventQuestionnaires({
   const [notice, setNotice] = useState("");
   const [version, refresh] = useState(0);
   const [requestId, newRequestId] = useState(() => crypto.randomUUID());
+  const [preview, setPreview] = useState<Record<string,number>>();
+  const [confirmation, setConfirmation] = useState("");
+  const draft = JSON.stringify([title, deadline, audience, questions, requestId]);
+  const confirmed = confirmation === draft;
+  const [rosterVersion, reloadRoster] = useState(0);
   const [publishedConflict, setPublishedConflict] = useState(false);
   const poll = selectedPoll?.id === selected ? selectedPoll : undefined;
 
@@ -177,6 +187,15 @@ export function EventQuestionnaires({
       .catch((e) => {
         if (active) setError(getFirebaseErrorMessage(e));
       });
+    if (owner) void request<Record<string, number>>("pollPreview", options)
+      .then(r => {if (active) setPreview(r);})
+      .catch(e => {if (active) setError(getFirebaseErrorMessage(e));});
+    return () => { active = false; };
+  }, [eventId, owner]);
+
+  useEffect(() => {
+    let active = true;
+    const options = {eventId};
     if (owner) {
       void request<Recruitment>("recruitmentList", options)
         .then((r) => {
@@ -200,7 +219,7 @@ export function EventQuestionnaires({
     return () => {
       active = false;
     };
-  }, [eventId, owner, version]);
+  }, [eventId, owner, rosterVersion]);
 
   useEffect(() => {
     let active = true;
@@ -244,9 +263,11 @@ export function EventQuestionnaires({
     setNotice("");
     try {
       setNotice(await fn());
-      if (reload) refresh((n) => n + 1);
+      if (reload) reloadRoster(n => n + 1);
     } catch (e) {
-      setError(getFirebaseErrorMessage(e));
+      setError((e as {code?:string}).code === "functions/resource-exhausted"
+        ? "配信人数が上限を超えました。対象を5,000人以内にしてください。"
+        : getFirebaseErrorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -274,9 +295,9 @@ export function EventQuestionnaires({
   };
   function download(current: Poll, summary: Responses) {
     const rows = [
-      ["参加者", ...current.questions.map((q) => q.label)],
+      ["受付番号", "参加者", ...current.questions.map((q) => q.label)],
       ...summary.responses.map((answer) => [
-        answer.name,
+        registrationNumber(eventId, answer.studentId), answer.name,
         ...answer.answers.map((v) => (Array.isArray(v) ? v.join("・") : v)),
       ]),
     ];
@@ -363,16 +384,25 @@ export function EventQuestionnaires({
           )}
           <button
             type="button"
-            disabled={busy || !settings?.open || !settings.missing}
+            disabled={busy || !settings?.open || !settings.missing ||
+                targets !== settings.targets.join("\n")}
             onClick={() =>
               void run(async () => {
-                const r = await scoped<{ sent: number }>("recruitmentRemind");
+                const r = await scoped<{ sent: number }>("recruitmentRemind", {preview: settings?.preview});
                 return r.sent + "人に案内しました。";
               })
             }
           >
             未回答 {settings?.missing ?? 0} 人に再案内
           </button>
+          {settings && targets !== settings.targets.join("\n") &&
+            <p>再案内の前に変更を保存するか、対象を再取得してください。</p>}
+          <button type="button" disabled={busy} onClick={() => void run(async () => {
+            const updated = await scoped<Recruitment>("recruitmentList");
+            setSettings(updated);
+            setTargets(updated.targets.join("\n"));
+            return "保存済みの募集対象を再取得しました。";
+          }, false)}>編集を破棄して対象を再取得</button>
         </details>
       )}
       {access?.eligible && (
@@ -404,8 +434,10 @@ export function EventQuestionnaires({
         <details>
           <summary>追加アンケートを作成</summary>
           <form
+            onChange={() => setConfirmation("")}
             onSubmit={(e) => {
               e.preventDefault();
+              if (!confirmed || busy || publishedConflict) return;
               void run(async () => {
                 try {
                   await scoped("pollCreate", {
@@ -424,6 +456,7 @@ export function EventQuestionnaires({
                 } catch (error) {
                   if ((error as {code?: string}).code === "functions/already-exists") {
                     setSelected(requestId);
+                    setConfirmation("");
                     setPublishedConflict(true);
                     setError("前回の内容は配信済みです。表示されたアンケートを確認してください。");
                     return "";
@@ -433,6 +466,7 @@ export function EventQuestionnaires({
                 setSelected(requestId);
                 setPublishedConflict(false);
                 newRequestId(crypto.randomUUID());
+                setConfirmation("");
                 setTitle("");
                 refresh((n) => n + 1);
                 return "アンケートを配信しました。";
@@ -522,9 +556,10 @@ export function EventQuestionnaires({
                 {questions.length > 1 && (
                   <button
                     type="button"
-                    onClick={() =>
-                      setQuestions((list) => list.filter((_, n) => n !== i))
-                    }
+                    onClick={() => {
+                      setConfirmation("");
+                      setQuestions(list => list.filter((_, n) => n !== i));
+                    }}
                   >
                     この設問を削除
                   </button>
@@ -534,21 +569,24 @@ export function EventQuestionnaires({
             <button
               type="button"
               disabled={questions.length >= 8}
-              onClick={() =>
+              onClick={() => {
+                setConfirmation("");
                 setQuestions((list) => [
                   ...list,
                   { label: "", kind: "single", options: "" },
-                ])
-              }
+                ]);
+              }}
             >
               設問を追加
             </button>
+            <p>配信対象 {preview?.[audience] ?? "確認中"} 人（上限5,000人・送信時に再確認）</p>
             <p>回答者の氏名と回答は主催者が確認できます。</p>
             <label>
-              <input type="checkbox" required />
+              <input type="checkbox" required checked={confirmed}
+                onChange={e => { e.stopPropagation(); setConfirmation(e.target.checked ? draft : ""); }} />
               宛先・設問・締切を確認しました
             </label>
-            <button type="submit" disabled={busy || publishedConflict}>
+            <button type="submit" disabled={busy || publishedConflict || !confirmed || !preview || (preview[audience] ?? Infinity) > 5000}>
               配信
             </button>
             {publishedConflict && (
@@ -563,6 +601,8 @@ export function EventQuestionnaires({
           </form>
         </details>
       )}
+      {selected && <button type="button" disabled={busy}
+        onClick={() => {setError(""); refresh(n => n+1);}}>選択中のアンケートを再取得</button>}
       {(polls.length > 0 || poll) && (
         <label>
           追加アンケート
@@ -589,7 +629,15 @@ export function EventQuestionnaires({
       )}
       {poll && (
         <div className="event-tool-stack">
-          <strong>{poll.title}</strong>
+          <p>{poll.eventTitle} {poll.startAt ? format.format(poll.startAt) + " 開催" : ""}</p>
+          <strong>{owner && (poll.pending ? "配信処理中　" : "配信済み　")}{poll.title}</strong>
+          {owner && poll.pending && poll.deadline > Date.now() &&
+            <button type="button" disabled={busy} onClick={() => void run(async () => {
+              await scoped("pollResume",{pollId:poll.id});
+              refresh(n => n + 1);
+              return "初回通知の配信を確認しました。";
+            }, false)}>未送信の通知を再開</button>}
+          <p>配信対象　{poll.audience === "confirmed" ? "参加確定・出席済み" : "有効な申込者全員"}</p>
           {poll.deadline <= Date.now() && <p>回答受付は終了しました。</p>}
           <p>回答期限 {format.format(poll.deadline)}（日本時間）</p>
           {owner && summary && (
@@ -624,22 +672,23 @@ export function EventQuestionnaires({
                 disabled={
                   busy ||
                   poll.deadline <= Date.now() ||
-                  summary.count === summary.responses.length
+                  poll.pending || summary.count === summary.responses.length
                 }
                 onClick={() =>
                   void run(async () => {
                     const r = await scoped<{ sent: number }>("pollRemind", {
                       pollId: poll.id,
                     });
+                    refresh(n => n + 1);
                     return r.sent + "人に再通知しました。";
-                  })
+                  }, false)
                 }
               >
                 未回答者に再通知
               </button>
             </>
           )}
-          {!owner && ready && (
+          {!owner && ready && poll.eventTitle && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -648,8 +697,9 @@ export function EventQuestionnaires({
                     pollId: poll.id,
                     answers: poll.questions.map((_, i) => answers[i] ?? ""),
                   });
+                  refresh(n => n + 1);
                   return "回答を保存しました。";
-                });
+                }, false);
               }}
             >
               <p>回答は主催者に届きます。締切前は修正できます。</p>
