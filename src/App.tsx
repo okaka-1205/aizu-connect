@@ -706,14 +706,20 @@ function App() {
     if (activeTab !== "activity") setFocusedApplication(null);
     if (activeTab !== "profile") setOpenNotificationSettings(false);
   }, [activeTab]);
-  const [pollTasks, setPollTasks] = useState<{scope: string; items: StudentPollTask[]}>();
+  const [pollTasks, setPollTasks] = useState<{uid: string; items: StudentPollTask[]}>();
   const [pollEventLimit, setPollEventLimit] = useState(30);
+  useEffect(() => {
+    setPollTasks(previous => previous?.uid === activeStudentUid ? previous : undefined);
+    setPollEventLimit(30);
+  }, [activeStudentUid]);
   const availablePollEventIds = [...new Set(applications
     .filter(app => ["confirmed", "pending", "attended", "waitlisted", "absent"].includes(app.status))
     .map(app => app.eventId))];
   const pollEventIds = JSON.stringify(availablePollEventIds.slice(0, pollEventLimit));
   const pollTaskScope = JSON.stringify([activeStudentUid, pollEventIds]);
-  const pendingPolls = pollTasks?.scope === pollTaskScope ? pollTasks.items : [];
+  const visiblePollEvents = new Set(availablePollEventIds.slice(0, pollEventLimit));
+  const pendingPolls = pollTasks && pollTasks.uid === activeStudentUid
+    ? pollTasks.items.filter(task => visiblePollEvents.has(task.eventId)) : [];
   const canOpenEventPolls = (eventId: string) => applications.some(app =>
     app.eventId === eventId && ["confirmed", "pending", "attended", "waitlisted", "absent"].includes(app.status),
   );
@@ -725,20 +731,31 @@ function App() {
     const refreshPending = () => {
       if (document.visibilityState !== "visible" || loading) return;
       if (!eventIds.length) {
-        setPollTasks({scope: pollTaskScope, items: []});
+        setPollTasks({uid: activeStudentUid, items: []});
+        setPollTaskError("");
         return;
       }
       loading = true;
       const listPending = httpsCallable<{action: string; eventIds: string[]}, StudentPollTask[]>(functions, "eventQuestionnaires");
       const pages = Array.from({length: Math.ceil(eventIds.length / 30)}, (_, i) =>
         eventIds.slice(i * 30, i * 30 + 30));
-      void Promise.all(pages.map(ids => listPending({action: "pendingPolls", eventIds: ids}))).then(pages => {
+      void Promise.allSettled(pages.map(ids => listPending({action: "pendingPolls", eventIds: ids}))).then(results => {
         if (!active) return;
-        const items = pages.flatMap(({data}) => data).sort((a, b) => a.deadline - b.deadline);
-        setPollTasks({scope: pollTaskScope, items});
-        setPollTaskError("");
-      }).catch(() => {
-        if (active) setPollTaskError(pollTaskScope);
+        const refreshed = new Set<string>();
+        const received: StudentPollTask[] = [];
+        for (const [index, result] of results.entries()) {
+          if (result.status === "fulfilled") {
+            pages[index]?.forEach(id => refreshed.add(id));
+            received.push(...result.value.data);
+          }
+        }
+        setPollTasks(previous => {
+          const retained = previous?.uid === activeStudentUid
+            ? previous.items.filter(task => eventIds.includes(task.eventId) && !refreshed.has(task.eventId)) : [];
+          const byId = new Map([...retained, ...received].map(task => [JSON.stringify([task.eventId, task.id]), task]));
+          return {uid: activeStudentUid, items: [...byId.values()].sort((a, b) => a.deadline - b.deadline)};
+        });
+        setPollTaskError(results.some(result => result.status === "rejected") ? pollTaskScope : "");
       }).finally(() => { loading = false; });
     };
     refreshPending();

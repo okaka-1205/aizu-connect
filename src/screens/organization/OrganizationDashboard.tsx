@@ -1,3 +1,4 @@
+import { checkInPeriod, checkInWindow } from "../../lib/entryLinks";
 import {
   collection,
   doc,
@@ -261,10 +262,14 @@ export function OrganizationDashboard({
       selectedEvent?.status === "published" ? [selectedEvent] : [];
   const workloadScope = JSON.stringify(workloadEvents.map(({id, title}) => ({id, title})));
   useEffect(() => {
+    const scope = JSON.parse(workloadScope) as { id: string; title: string }[];
+    if (!scope.length) return;
     let current = true;
+    let loading = false;
+    const visible = () => document.visibilityState === "visible";
     const load = async () => {
-      const scope = JSON.parse(workloadScope) as { id: string; title: string }[];
-      if (!scope.length) return;
+      if (!current || !visible() || loading) return;
+      loading = true;
       const loadPolls = httpsCallable<
         {action: string; eventId: string; after?: string},
         {items: Array<Omit<OrganizerPoll, "eventId" | "eventTitle">>; next: string | null}
@@ -276,42 +281,59 @@ export function OrganizationDashboard({
           const {data} = await loadPolls({action: "pollWorkloadPage", eventId: event.id, ...(after ? {after} : {})});
           polls.push(...data.items.map(poll => ({...poll, eventId: event.id, eventTitle: event.title})));
           after = data.next ?? undefined;
-        } while (current && after);
-        return polls;
+        } while (current && visible() && after);
+        return after ? null : polls;
       }));
-      if (!current) return;
-      const polls = result.flatMap(item => item.status === "fulfilled" ? item.value : []);
+      loading = false;
+      if (!current || !visible()) return;
+      if (result.some(item => item.status === "fulfilled" && item.value === null)) {
+        void load();
+        return;
+      }
+      const polls = result.flatMap(item => item.status === "fulfilled" ? item.value ?? [] : []);
       const errors = result.filter(item => item.status === "rejected").length;
       setWorkload({scope: workloadScope, polls: polls.sort((a, b) => a.deadline - b.deadline), errors});
     };
     void load();
-    const timer = window.setInterval(() => void load(), 60000);
+    const refresh = () => void load();
+    const timer = window.setInterval(refresh, 60000);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
       current = false;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
     };
   }, [workloadScope]);
   const relevantWorkload = workload?.scope === workloadScope ? workload : undefined;
   const [managementTime, setManagementTime] = useState(Date.now);
+  const startMillis = selectedEvent?.startAt ? timestampMillis(selectedEvent.startAt) : NaN;
+  const endMillis = selectedEvent?.endAt ? timestampMillis(selectedEvent.endAt) : undefined;
+  const period = checkInPeriod(startMillis, endMillis);
+  const checkInOpensAt = period?.opensAt;
+  const checkInClosesAt = period?.closesAt;
+  const isPublished = selectedEvent?.status === "published";
+  const canDistributeCode = isPublished && checkInWindow(startMillis, endMillis, managementTime);
   useEffect(() => {
     if (!selectedEventId) return;
     const update = () => setManagementTime(Date.now());
     update();
     const timer = window.setInterval(update, 15000);
+    const now = Date.now();
+    const boundaryTimers = [checkInOpensAt, checkInClosesAt != null ? checkInClosesAt + 1 : undefined]
+      .flatMap(at => at !== undefined && at > now && at - now <= 2_147_483_647
+        ? [window.setTimeout(update, at - now)] : []);
     window.addEventListener("focus", update);
     return () => {
       window.clearInterval(timer);
+      boundaryTimers.forEach(id => window.clearTimeout(id));
       window.removeEventListener("focus", update);
     };
-  }, [selectedEventId]);
-  const startMillis = selectedEvent?.startAt ? timestampMillis(selectedEvent.startAt) : NaN;
-  const endMillis = selectedEvent?.endAt ? timestampMillis(selectedEvent.endAt) : undefined;
-  const checkInCutoff = Math.max(startMillis, endMillis ?? startMillis + 12 * 3600000) + 24 * 3600000;
-  const phaseAction = selectedEvent?.status !== "published"
+  }, [selectedEventId, checkInOpensAt, checkInClosesAt]);
+  const phaseAction = !isPublished
     ? undefined
-    : (endMillis ?? checkInCutoff) <= managementTime
+    : (endMillis ?? checkInClosesAt ?? Infinity) < managementTime
       ? {section: "report", label: "活動報告を作成"}
-      : selectedEvent.startAt && timestampMillis(selectedEvent.startAt) <= managementTime
+      : canDistributeCode
         ? {section: "checkin", label: "受付を開く"}
         : {section: "participants", label: "参加申請を確認"};
   const attendanceWindowOpen = Boolean(
@@ -1340,9 +1362,14 @@ export function OrganizationDashboard({
             )}
           </div>
           <div hidden={managementSection !== "checkin"}>
-          {selectedEvent?.status !== "published" && <p>公開中のイベントでQR・コード受付を利用できます。</p>}
-          {Number.isFinite(checkInCutoff) && <p>QR・コード受付（日本時間） {new Date(startMillis - 3 * 3600000).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})} 〜 {new Date(checkInCutoff).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})}</p>}
-          {checkInCode && (
+          {!isPublished && <p>イベントの公開中にQR・コード受付を利用できます。</p>}
+          {isPublished && !period && <p>開催日時が未設定のため、QR・コード受付は利用できません。</p>}
+          {isPublished && period && <>
+            <p>QR・コード受付（日本時間） {new Date(period.opensAt).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})} 〜 {new Date(period.closesAt).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})}</p>
+            {managementTime < period.opensAt && <p>受付開始時刻になるとQRと受付コードを配布できます。</p>}
+            {managementTime > period.closesAt && <p>QR・コード受付は終了しました。</p>}
+          </>}
+          {canDistributeCode && checkInCode && (
             <div className="check-in-panel">
               {selectedEventId && (
                 <CheckInQrCode eventId={selectedEventId} code={checkInCode} />
@@ -1354,8 +1381,13 @@ export function OrganizationDashboard({
               <button
                 type="button"
                 onClick={() => {
-                  void navigator.clipboard.writeText(checkInCode);
-                  setNotice("受付コードをコピーしました。", "success");
+                  if (!checkInWindow(startMillis, endMillis, Date.now())) {
+                    setManagementTime(Date.now());
+                    return;
+                  }
+                  void navigator.clipboard.writeText(checkInCode)
+                    .then(() => setNotice("受付コードをコピーしました。", "success"))
+                    .catch(() => setNotice("受付コードをコピーできませんでした。", "error"));
                 }}
               >
                 <LinkIcon size={14} />
@@ -1363,9 +1395,11 @@ export function OrganizationDashboard({
               </button>
             </div>
           )}
+          {canDistributeCode && <>
             {!currentCheckIn && <p role="status">受付コードを読み込んでいます。</p>}
             {currentCheckIn?.error && <p role="alert">受付コードを取得できませんでした。 <button type="button" onClick={() => retryCheckIn(n => n + 1)}>再試行</button></p>}
             {currentCheckIn?.code === "" && <p>このイベントの受付コードはまだありません。</p>}
+          </>}
             <button type="button" onClick={() => setManagementSection("participants")}>参加者の出欠を管理</button>
           </div>
           <div hidden={managementSection !== "participants"}>

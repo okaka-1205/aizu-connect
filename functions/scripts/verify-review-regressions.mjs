@@ -889,18 +889,20 @@ try {
   });
 
   await check("#146 recruitment follows are scoped to the organizer and revocable", async () => {
+    const follower = "review-recruitment-follower";
+    await user(follower);
     const eventId = "ux-review-recruitment-follow";
     await event(eventId, {status: "published", startAt: Timestamp.fromMillis(Date.now() + 86400000)});
     const call = (uid, action, args = {}) => invoke("eventQuestionnaires", uid, {eventId, action, ...args});
-    await call(deputy, "preferences", {enabled: false});
-    await call(deputy, "recruitmentFollow", {enabled: true});
-    await call(deputy, "recruitmentFollow", {enabled: true});
-    assert.deepEqual((await call(owner, "recruitmentFollowers")).targets, [deputy]);
+    await call(follower, "preferences", {enabled: false});
+    await call(follower, "recruitmentFollow", {enabled: true});
+    await call(follower, "recruitmentFollow", {enabled: true});
+    assert.deepEqual((await call(owner, "recruitmentFollowers")).targets, [follower]);
     await assert.rejects(call(student, "recruitmentFollowers"), {code: "permission-denied"});
-    await call(owner, "recruitmentSave", {targets: [deputy]});
-    assert.equal((await call(deputy, "recruitmentStatus")).eligible, true);
-    await call(deputy, "recruitmentFollow", {enabled: false});
-    assert.equal((await call(deputy, "recruitmentStatus")).eligible, false);
+    await call(owner, "recruitmentSave", {targets: [follower]});
+    assert.equal((await call(follower, "recruitmentStatus")).eligible, true);
+    await call(follower, "recruitmentFollow", {enabled: false});
+    assert.equal((await call(follower, "recruitmentStatus")).eligible, false);
     assert.deepEqual((await call(owner, "recruitmentFollowers")).targets, []);
   });
 
@@ -1161,7 +1163,7 @@ try {
     );
   });
   await check(
-    "#123 navigate 101 messages and load notification directly",
+    "#123 #209 navigate inquiry history in both directions from a notification",
     async () => {
       const id = "old-message";
       await live(id);
@@ -1169,39 +1171,52 @@ try {
         text: "Question",
         requestId: "inquiry_message_002",
       });
+      const page = (input = {}) => contact(owner, id, "inquiryPage", {
+        targetId: student, ...input,
+      });
+      const questionId = (await page()).replies[0].id;
       const batch = db.batch();
-      for (let i = 0; i < 100; i++)
-        batch.set(
-          db
-            .collection(
-              "events/" + id + "/contactInquiries/" + student + "/messages",
-            )
-            .doc(),
-          {
-            text: "more",
-            fromOrganizer: true,
-            createdAt: Timestamp.fromMillis(Date.now() + i + 1000),
-          },
-        );
+      const createdAt = Timestamp.fromMillis(Date.now() - 1000);
+      batch.update(db.doc(`events/${id}/contactInquiries/${student}/messages/${questionId}`), {
+        createdAt: Timestamp.fromMillis(createdAt.toMillis() - 1),
+      });
+      const messageIds = Array.from({length: 160}, (_, i) => "message-" + String(i).padStart(3, "0"));
+      for (const messageId of messageIds) {
+        batch.set(db.doc(`events/${id}/contactInquiries/${student}/messages/${messageId}`), {
+          text: "more",
+          fromOrganizer: true,
+          createdAt,
+        });
+      }
       await batch.commit();
-      const rows = await contact(owner, id, "inquiryHistory", {
-        targetId: student,
+      const expected = [questionId, ...messageIds];
+      const ids = (rows) => rows.map(row => row.id);
+      const latest = await page();
+      assert.deepEqual(ids(latest.replies), expected.slice(-100));
+      assert.equal(latest.nextNewer, null);
+      for (const messageId of [questionId, messageIds[79], messageIds.at(-1)]) {
+        const focus = await page({messageId});
+        assert.equal(focus.focus.id, messageId);
+        assert.ok(focus.replies.some(row => row.id === messageId));
+        assert.equal(Boolean(focus.nextNewer), messageId !== messageIds.at(-1));
+        let rows = focus.replies;
+        for (let before = focus.next; before;) {
+          const previous = await page({before});
+          rows = [...previous.replies, ...rows];
+          before = previous.next;
+        }
+        for (let after = focus.nextNewer; after;) {
+          const newer = await page({after});
+          rows = [...rows, ...newer.replies];
+          after = newer.nextNewer;
+        }
+        assert.deepEqual(ids(rows), expected);
+      }
+      await contact(owner, id, "inquirySend", {
+        targetId: student, text: "New reply", requestId: "new_reply_request",
       });
-      assert.equal(rows.length, 100);
-      assert.ok(!rows.some((r) => r.text === "Question"));
-      const latest = await contact(owner, id, "inquiryPage", {
-        targetId: student,
-      });
-      const older = await contact(owner, id, "inquiryPage", {
-        targetId: student,
-        before: latest.next,
-      });
-      assert.equal(older.replies.length, 1);
-      const focus = await contact(owner, id, "inquiryPage", {
-        targetId: student,
-        messageId: older.replies[0].id,
-      });
-      assert.equal(focus.focus.text, "Question");
+      const afterReply = await page();
+      assert.ok(afterReply.replies.some(row => row.text === "New reply"));
     },
   );
   await check(

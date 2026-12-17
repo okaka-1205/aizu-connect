@@ -72,10 +72,12 @@ export function EventContacts({
   const [cursor, setCursor] = useState<InquiryCursor | null>(null);
   const [nextInquiry, setNextInquiry] = useState<InquiryCursor | null>(null);
   const [loadingThreads, setLoadingThreads] = useState(false);
-  type MessagePage = {title:string;startAt:number|null;replies:Reply[];next:string|null;focus:Reply|null;thread:Thread|null};
+  type MessagePage = {title:string;startAt:number|null;replies:Reply[];next:string|null;nextNewer:string|null;focus:Reply|null;thread:Thread|null};
   const focusReply = useRef<HTMLElement>(null);
   const [context, setContext] = useState<MessagePage>();
   const [older, setOlder] = useState<string | null>(null);
+  const [newer, setNewer] = useState<string | null>(null);
+  const [showLatest, setShowLatest] = useState(false);
   const [replies, setReplies] = useState<Reply[]>([]);
   const [body, setBody] = useState("");
   const [important, setImportant] = useState(false);
@@ -105,9 +107,10 @@ export function EventContacts({
         });
     } else {
       if (!manager || thread) {
-        const focus = thread === (initialThread ?? "") ? messageId : undefined;
+        const focus = !showLatest && thread === (initialThread ?? "") ? messageId : undefined;
         setContext(undefined);
         setOlder(null);
+        setNewer(null);
         void call<MessagePage>({
           eventId, action: "inquiryPage", targetId: thread, personal: !manager, messageId: focus,
         }).then((page) => {
@@ -116,6 +119,7 @@ export function EventContacts({
           if (page.thread) setSelectedThread(page.thread);
           setReplies(page.replies);
           setOlder(page.next);
+          setNewer(page.nextNewer);
           if (focus && !page.focus) setError("通知のメッセージは見つかりませんでした。");
         })
           .catch((e) => {
@@ -126,7 +130,7 @@ export function EventContacts({
     return () => {
       current = false;
     };
-  }, [eventId, initialThread, manager, messageId, noticeId, thread, version, view]);
+  }, [eventId, initialThread, manager, messageId, noticeId, showLatest, thread, version, view]);
   useEffect(() => {
     if (view === "inquiries" && thread && context &&
       (!messageId || context.focus?.id === messageId)) threadViewed.current?.(thread);
@@ -222,6 +226,7 @@ export function EventContacts({
           text, targetId: thread, requestId: inquiryAttempt.current.id,
         });
         inquiryAttempt.current = undefined;
+        setShowLatest(true);
       }
       setBody("");
       setFile(null);
@@ -478,6 +483,8 @@ export function EventContacts({
                       if (!canDiscardDraft()) return;
                       setContext(undefined);
                       setOlder(null);
+                      setNewer(null);
+                      setShowLatest(false);
                       setReplies([]);
                       setBody("");
                       setThread(e.target.value);
@@ -544,6 +551,11 @@ export function EventContacts({
                     }}>この連絡を通報</button>}
                   </article>
                 ))}
+                {newer && <button type="button" disabled={pending} onClick={() => void run(async () => {
+                  const page = await action<MessagePage>("inquiryPage", {targetId: thread, after: newer});
+                  setReplies(rows => [...rows, ...page.replies]);
+                  setNewer(page.nextNewer);
+                }, false)}>新しいメッセージを読み込む</button>}
                 {!!replies.length&&<button type="button" disabled={pending} onClick={()=>{
                   if(window.confirm(manager && selectedThread?.id === thread ? `${threadLabel(selectedThread)}からの連絡をブロックしますか？` : "相手からの個別連絡をブロックしますか？"))void run(async()=>{
                     await action("blockInquiry",{targetId:thread});

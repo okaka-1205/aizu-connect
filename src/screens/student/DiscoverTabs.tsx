@@ -154,7 +154,7 @@ export function HomeTab(props: {
               {app.eventTitle} · 開催変更に回答
             </button>
           ))}
-          {props.pendingPollError && <p role="status">未回答の情報を更新できませんでした。 <button type="button" onClick={props.onRetryPolls}>再試行</button></p>}
+          {props.pendingPollError && <p role="status">一部の参加先の未回答を取得できませんでした。 <button type="button" onClick={props.onRetryPolls}>再試行</button></p>}
           {polls.slice(0, visiblePolls).map((poll) => (
             <button key={`${poll.eventId}:${poll.id}`} type="button"
               onClick={() => props.onOpenPoll?.(poll.eventId, poll.id)}>
