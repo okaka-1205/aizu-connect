@@ -9,6 +9,9 @@ test("external notifications include explicit poll delivery categories", () => {
   const poll = {type:"event_poll", targetType:"event_poll"};
   assert.equal(externalNotificationKind({...poll, pollDelivery:"initial"}), "pollInitial");
   assert.equal(externalNotificationKind({...poll, pollDelivery:"reminder"}), "pollReminder");
+  assert.equal(externalNotificationKind({
+    type:"event_inquiry", targetType:"event_inquiry", inquiryReply:true,
+  }), "inquiryReply");
   for (const item of [
     poll,
     {...poll, pollDelivery:"unknown"},

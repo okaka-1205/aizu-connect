@@ -121,6 +121,7 @@ export function WebPushSettings() {
               ["important", "主催者からの重要連絡"],
               ["pollInitial", "追加アンケートの配信"],
               ["pollReminder", "未回答アンケートの催促"],
+              ["inquiryReply", "個別の問い合わせへの返信"],
             ] as const
           ).map(([id, label]) => (
             <label key={id}>

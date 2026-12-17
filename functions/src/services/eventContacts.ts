@@ -338,7 +338,8 @@ const inquiry = async (ctx: Context, action: string) => {
     targetType: "event_inquiry",
     targetId: eventId,
     inquiryMessageId: messageId,
-    ...(!manager ? {inquiryThreadId: target, eventTitle: ctx.title} : {}),
+    ...(manager ? {inquiryReply: true} :
+      {inquiryThreadId: target, eventTitle: ctx.title}),
     title: manager ?
       "主催者から返信が届きました" :
       "イベントへの問い合わせ",
@@ -624,6 +625,38 @@ const noticeRecipient = async (
   }
   return notice;
 };
+
+/**
+ * Rechecks the private thread and block status before sending a reply push.
+ * @param {FirebaseFirestore.Transaction} tx Notification claim transaction.
+ * @param {unknown} eventId Event ID.
+ * @param {unknown} messageId Reply ID.
+ * @param {string} uid Reply recipient.
+ * @return {Promise<boolean>} Whether the reply is still available to the user.
+ */
+export async function canReceiveInquiryReplyPush(
+  tx: Tx, eventId: unknown, messageId: unknown, uid: string,
+): Promise<boolean> {
+  if (typeof eventId !== "string" || typeof messageId !== "string" ||
+    !eventId || !messageId ||
+    eventId.includes("/") || messageId.includes("/")) {
+    return false;
+  }
+  const event = await readLiveEvent(tx, eventId, "published");
+  const owner = event?.get("createdBy");
+  if (typeof owner !== "string" || owner === uid) return false;
+  const thread = inquiries(eventId).doc(uid);
+  const [current, reply, blockedByStudent, blockedByOrganizer] =
+    await tx.getAll(
+      thread,
+      thread.collection("messages").doc(messageId),
+      db.doc(`userBlocks/${uid}_${owner}`),
+      db.doc(`userBlocks/${owner}_${uid}`),
+    );
+  return current.get("studentId") === uid &&
+    reply.get("fromOrganizer") === true &&
+    !blockedByStudent.exists && !blockedByOrganizer.exists;
+}
 
 export const canReceiveNotice = (
   eventId: string,
