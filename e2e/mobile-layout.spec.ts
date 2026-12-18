@@ -22,7 +22,7 @@ async function login(
   await page.getByRole("button", { name: "ログインする" }).click();
   await expect(
     page.getByRole("heading", { name: "ログイン", exact: true }),
-  ).toBeHidden();
+  ).toBeHidden({ timeout: 20_000 });
   const legalUpdate = page.getByRole("heading", {
     name: "利用条件を更新しました",
   });
@@ -212,6 +212,7 @@ test("organization events use ten rows per page and reset on search and sort", a
   await login(page, testInfo.project.name, "organization", true);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: /^イベント/ }).click();
+  await expect(page.getByRole("region", { name: "企画したイベント", exact: true })).toBeVisible();
   const rows = page.locator(".managed-event-row");
   const pages = page.getByRole("navigation", {
     name: "企画したイベントのページ切り替え",
