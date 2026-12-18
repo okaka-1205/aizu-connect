@@ -204,24 +204,26 @@ const inquiry = async (ctx: Context, action: string) => {
   if (action === "inquiryPage") {
     const ordered = messages.orderBy("createdAt", "desc")
       .orderBy(FieldPath.documentId(), "desc");
-    let query = ordered.limit(101);
-    const focus = input.messageId ?
+    const direction = input.after ? "newer" : "older";
+    if (input.after && (input.before || input.messageId)) throw invalid();
+    const cursorId = input.after || input.before;
+    const cursor = cursorId ?
+      await tx.get(messages.doc(requiredDocumentId(cursorId))) : null;
+    if (cursor && !cursor.exists) throw invalid();
+    const focus = !cursor && input.messageId ?
       await tx.get(messages.doc(requiredDocumentId(input.messageId))) : null;
-    if (input.before) {
-      const cursor = await tx.get(
-        messages.doc(requiredDocumentId(input.before)),
-      );
-      if (!cursor.exists) throw invalid();
-      query = query.startAfter(cursor);
-    } else if (focus?.exists) {
-      query = ordered.startAt(focus).limit(51);
-    }
-    const page = await tx.get(query);
-    const olderLimit = focus?.exists && !input.before ? 50 : 100;
-    const rows = page.docs.slice(0, olderLimit).reverse();
-    const newer = focus?.exists && !input.before ?
-      (await tx.get(ordered.endBefore(focus).limitToLast(50))).docs.reverse() :
-      [];
+    const olderLimit = focus?.exists ? 50 : 100;
+    const newerLimit = focus?.exists ? 50 : 100;
+    const olderPage = direction === "newer" ? null : await tx.get((
+      cursor ? ordered.startAfter(cursor) :
+        focus?.exists ? ordered.startAt(focus) : ordered
+    ).limit(olderLimit + 1));
+    const newerCursor = direction === "newer" ? cursor : focus;
+    const newerPage = newerCursor?.exists ?
+      await tx.get(ordered.endBefore(newerCursor).limitToLast(newerLimit + 1)) :
+      null;
+    const older = olderPage?.docs.slice(0, olderLimit).reverse() ?? [];
+    const newer = newerPage?.docs.slice(-newerLimit).reverse() ?? [];
     const toReply = (d: FirebaseFirestore.DocumentSnapshot) => ({
       id: d.id, text: d.get("text"), fromOrganizer: d.get("fromOrganizer"),
       createdAt: d.get("createdAt")?.toMillis() ?? null,
@@ -233,8 +235,10 @@ const inquiry = async (ctx: Context, action: string) => {
         updatedAt: thread.get("updatedAt")?.toMillis() ?? null} : null,
       startAt: (await tx.get(db.doc("events/" + eventId)))
         .get("startAt")?.toMillis() ?? null,
-      replies: [...rows, ...newer].map(toReply),
-      next: page.size > olderLimit ? rows[0].id : null,
+      replies: [...older, ...newer].map(toReply),
+      next: olderPage && olderPage.size > olderLimit ? older[0].id : null,
+      nextNewer: newerPage && newerPage.size > newerLimit ?
+        newer[newer.length - 1].id : null,
       focus: focus?.exists ? toReply(focus) : null,
     };
   }

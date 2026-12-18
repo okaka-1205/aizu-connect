@@ -49,8 +49,8 @@ export function WebPushSettings() {
         const result = await call({ action: "read", deviceId: device() });
         if (!active) return;
         setRegistered(result.data.registered);
-        setBase(result.data.preferences ?? defaults);
-        setPreferences(result.data.preferences ?? defaults);
+        setBase({...defaults, ...result.data.preferences});
+        setPreferences({...defaults, ...result.data.preferences});
         setHasPreferences(Boolean(result.data.preferences));
         setLoaded(true);
       })
@@ -89,8 +89,8 @@ export function WebPushSettings() {
       const id = device() ?? crypto.randomUUID();
       savePushDevice(id);
       const result = await call({ action: "register", deviceId: id, token, preferences });
-      setPreferences(result.data.preferences ?? defaults);
-      setBase(result.data.preferences ?? defaults);
+      setPreferences({...defaults, ...result.data.preferences});
+      setBase({...defaults, ...result.data.preferences});
       setNeedsRefresh(false);
       setHasPreferences(true);
       setRegistered(true);
@@ -119,6 +119,8 @@ export function WebPushSettings() {
               ["confirmed", "参加確定"],
               ["cancelled", "イベント中止"],
               ["important", "主催者からの重要連絡"],
+              ["pollInitial", "追加アンケートの配信"],
+              ["pollReminder", "未回答アンケートの催促"],
             ] as const
           ).map(([id, label]) => (
             <label key={id}>
@@ -147,8 +149,8 @@ export function WebPushSettings() {
                 setStatus("");
                 void call({ action: "savePreferences", deviceId: device(), preferences, base })
                   .then(({data}) => {
-                    setPreferences(data.preferences ?? defaults);
-                    setBase(data.preferences ?? defaults);
+                    setPreferences({...defaults, ...data.preferences});
+                    setBase({...defaults, ...data.preferences});
                     setStatus("通知の種類を保存しました。");
                   })
                   .catch((error) => setError(getFirebaseErrorMessage(error)))

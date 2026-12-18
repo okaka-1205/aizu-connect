@@ -936,6 +936,75 @@ try {
     assert.ok((await call(owner, "pollGet")).reminderSentAt);
   });
 
+  await check("#217 Web Push uses current poll eligibility and preserves opt-in preferences", async () => {
+    const eventId = "review-poll-web-push";
+    const pollId = "poll";
+    const path = `events/${eventId}/polls/${pollId}`;
+    const applicant = `eventApplications/${eventId}_${student}`;
+    const response = `${path}/pollResponses/${student}`;
+    await event(eventId, {status:"published"});
+    await write(path, {audience:"confirmed", deadline:Timestamp.fromMillis(Date.now() + 86_400_000)});
+    await write(applicant, application(eventId, student, "confirmed"));
+    const {canReceivePollPush} = requireFunctions("./lib/callables/eventQuestionnaires.js");
+    const eligible = () => db.runTransaction(tx => canReceivePollPush(tx, eventId, pollId, student));
+    assert.equal(await eligible(), true);
+    await write(response, {answers:[]});
+    assert.equal(await eligible(), false);
+    await db.doc(response).delete();
+    await db.doc(applicant).update({status:"cancelled"});
+    assert.equal(await eligible(), false);
+    await db.doc(applicant).update({status:"confirmed"});
+    await db.doc(path).update({deadline:Timestamp.fromMillis(Date.now() - 1)});
+    assert.equal(await eligible(), false);
+    await db.doc(path).update({deadline:Timestamp.fromMillis(Date.now() + 86_400_000)});
+    await db.doc(`events/${eventId}`).update({status:"unpublished"});
+    assert.equal(await eligible(), false);
+
+    const uid = "review-poll-push-opt-in";
+    await user(uid);
+    const {randomUUID} = require("node:crypto");
+    const deviceId = randomUUID();
+    const legacy = {confirmed:true, cancelled:true, important:true};
+    const off = {...legacy,pollInitial:false,pollReminder:false};
+    const on = {...off,pollInitial:true,pollReminder:true};
+    const push = (action, args={}) => invoke("configureWebPush", uid, {deviceId, action, ...args});
+    await push("register", {token:randomUUID(),preferences:legacy});
+    await push("savePreferences", {base:off,preferences:on});
+    await push("savePreferences", {base:legacy,preferences:{...legacy,important:false}});
+    assert.deepEqual((await push("read")).preferences, {...on,important:false});
+    await push("savePreferences", {base:{...on,important:false},preferences:{...on,important:false,pollReminder:false}});
+    assert.equal((await push("read")).preferences.pollReminder, false);
+    await db.doc(`events/${eventId}`).update({status:"published"});
+    await db.doc(path).update({deadline:Timestamp.fromMillis(Date.now() + 86_400_000)});
+    await write(`eventApplications/${eventId}_${uid}`, application(eventId, uid, "confirmed"));
+    const notice = async (id, pollDelivery) => {
+      const ref = db.doc("notifications/" + id);
+      await ref.set({type:"event_poll",targetType:"event_poll",targetId:eventId,
+        noticeId:pollId,recipientId:uid,pollDelivery,isRead:false});
+      return ref.get();
+    };
+    const {deliverWebPush} = requireFunctions("./lib/callables/pushNotifications.js");
+    const messages = [];
+    const send = async message => { messages.push(message); };
+    const initial = await notice("poll-push-initial", "initial");
+    const reminder = await notice("poll-push-reminder", "reminder");
+    await Promise.all([deliverWebPush(initial, send), deliverWebPush(initial, send)]);
+    await deliverWebPush(reminder, send);
+    assert.equal(messages.length, 1);
+    assert.equal(new URL(messages[0].data.url).searchParams.get("push"), initial.id);
+    assert.equal(messages[0].data.title, "イベントの追加アンケートが届きました");
+    assert.deepEqual(Object.keys(messages[0].data).sort(), ["tag", "title", "url"]);
+    await push("savePreferences", {base:{...on,important:false,pollReminder:false},preferences:{...on,important:false}});
+    let attempts = 0;
+    const interrupted = async () => { attempts++; throw new Error("FCM timeout"); };
+    await deliverWebPush(reminder, interrupted);
+    await deliverWebPush(reminder, interrupted);
+    assert.equal(attempts, 1);
+    assert.equal((await reminder.ref.get()).get("isRead"), false);
+    await push("remove");
+    assert.equal((await push("read")).registered, false);
+  });
+
   await check("#105 questionnaire retries compare all published content", async () => {
     await questionnaire(owner, "pollCreate", {
       ...poll, audienceRevision: (await questionnaire(owner, "pollPreview")).applicants.revision,
@@ -1163,7 +1232,7 @@ try {
     );
   });
   await check(
-    "#123 navigate 101 messages and load notification directly",
+    "#123 #209 navigate inquiry history in both directions from a notification",
     async () => {
       const id = "old-message";
       await live(id);
@@ -1171,39 +1240,52 @@ try {
         text: "Question",
         requestId: "inquiry_message_002",
       });
+      const page = (input = {}) => contact(owner, id, "inquiryPage", {
+        targetId: student, ...input,
+      });
+      const questionId = (await page()).replies[0].id;
       const batch = db.batch();
-      for (let i = 0; i < 100; i++)
-        batch.set(
-          db
-            .collection(
-              "events/" + id + "/contactInquiries/" + student + "/messages",
-            )
-            .doc(),
-          {
-            text: "more",
-            fromOrganizer: true,
-            createdAt: Timestamp.fromMillis(Date.now() + i + 1000),
-          },
-        );
+      const createdAt = Timestamp.fromMillis(Date.now() - 1000);
+      batch.update(db.doc(`events/${id}/contactInquiries/${student}/messages/${questionId}`), {
+        createdAt: Timestamp.fromMillis(createdAt.toMillis() - 1),
+      });
+      const messageIds = Array.from({length: 160}, (_, i) => "message-" + String(i).padStart(3, "0"));
+      for (const messageId of messageIds) {
+        batch.set(db.doc(`events/${id}/contactInquiries/${student}/messages/${messageId}`), {
+          text: "more",
+          fromOrganizer: true,
+          createdAt,
+        });
+      }
       await batch.commit();
-      const rows = await contact(owner, id, "inquiryHistory", {
-        targetId: student,
+      const expected = [questionId, ...messageIds];
+      const ids = (rows) => rows.map(row => row.id);
+      const latest = await page();
+      assert.deepEqual(ids(latest.replies), expected.slice(-100));
+      assert.equal(latest.nextNewer, null);
+      for (const messageId of [questionId, messageIds[79], messageIds.at(-1)]) {
+        const focus = await page({messageId});
+        assert.equal(focus.focus.id, messageId);
+        assert.ok(focus.replies.some(row => row.id === messageId));
+        assert.equal(Boolean(focus.nextNewer), messageId !== messageIds.at(-1));
+        let rows = focus.replies;
+        for (let before = focus.next; before;) {
+          const previous = await page({before});
+          rows = [...previous.replies, ...rows];
+          before = previous.next;
+        }
+        for (let after = focus.nextNewer; after;) {
+          const newer = await page({after});
+          rows = [...rows, ...newer.replies];
+          after = newer.nextNewer;
+        }
+        assert.deepEqual(ids(rows), expected);
+      }
+      await contact(owner, id, "inquirySend", {
+        targetId: student, text: "New reply", requestId: "new_reply_request",
       });
-      assert.equal(rows.length, 100);
-      assert.ok(!rows.some((r) => r.text === "Question"));
-      const latest = await contact(owner, id, "inquiryPage", {
-        targetId: student,
-      });
-      const older = await contact(owner, id, "inquiryPage", {
-        targetId: student,
-        before: latest.next,
-      });
-      assert.equal(older.replies.length, 1);
-      const focus = await contact(owner, id, "inquiryPage", {
-        targetId: student,
-        messageId: older.replies[0].id,
-      });
-      assert.equal(focus.focus.text, "Question");
+      const afterReply = await page();
+      assert.ok(afterReply.replies.some(row => row.text === "New reply"));
     },
   );
   await check(

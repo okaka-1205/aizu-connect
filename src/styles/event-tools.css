@@ -95,6 +95,10 @@
   border-top: 1px solid var(--line);
   padding-top: 10px;
 }
+.event-tool .poll-create-fields {
+  border: 0;
+  padding: 0;
+}
 .event-tool h2,
 .event-tool h3 {
   font-size: 16px;

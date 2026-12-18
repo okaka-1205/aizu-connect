@@ -37,6 +37,7 @@
     "smoke:production:plan": "node scripts/production-smoke-plan.mjs",
     "preview": "vite preview",
     "test:review:emulator": "npm --prefix functions run build && ./scripts/run-with-node24.sh npx -y firebase-tools@15.36.0 emulators:exec --config firebase.rules-test.json --project demo-aizu-connect-review-fixes --only firestore,storage \"FUNCTIONS_EMULATOR=true node functions/scripts/verify-review-regressions.mjs && FUNCTIONS_EMULATOR=true node functions/scripts/verify-security-review-2026-11-01.mjs\"",
+    "test:event-operations:emulator": "npm --prefix functions run build && ./scripts/run-with-node24.sh npx -y firebase-tools@15.36.0 emulators:exec --config firebase.e2e.json --project demo-aizu-connect-e2e --only auth,firestore,storage,functions \"node functions/scripts/seed-e2e.mjs && node functions/scripts/verify-event-operations.mjs\"",
     "test:attachments:emulator": "npm --prefix functions run build && ./scripts/run-with-node24.sh npx -y firebase-tools@15.36.0 emulators:exec --config firebase.e2e.json --project demo-aizu-connect-attachments --only auth,firestore,storage,functions \"node functions/scripts/verify-storage-access-budget.mjs && FUNCTIONS_EMULATOR=true node functions/scripts/verify-chat-attachments.mjs && node functions/scripts/verify-chat-attachment-http.mjs\""
   },
   "dependencies": {

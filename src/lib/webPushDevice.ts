@@ -6,10 +6,12 @@ export const defaultPushPreferences = {
   confirmed: true,
   cancelled: true,
   important: true,
+  pollInitial: false,
+  pollReminder: false,
 };
 type Settings = {
   registered: boolean;
-  preferences?: typeof defaultPushPreferences | null;
+  preferences?: Partial<typeof defaultPushPreferences> | null;
 };
 export const configurePush = (data: Record<string, unknown>) =>
   httpsCallable<Record<string, unknown>, Settings>(

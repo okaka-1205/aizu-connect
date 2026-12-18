@@ -51,15 +51,19 @@ export function clearEntry() {
   window.history.replaceState(window.history.state, "", url);
 }
 
+export function checkInPeriod(start: number, end: number | undefined) {
+  if (!Number.isFinite(start)) return null;
+  const hour = 3_600_000;
+  const effectiveEnd = end !== undefined && Number.isFinite(end)
+    ? Math.max(start, end) : start + 12 * hour;
+  return {opensAt: start - 3 * hour, closesAt: effectiveEnd + 24 * hour};
+}
+
 export function checkInWindow(
   start: number,
   end: number | undefined,
   now: number,
 ) {
-  const hour = 3600000;
-  return (
-    Number.isFinite(start) &&
-    now >= start - 3 * hour &&
-    now <= Math.max(start, end ?? start + 12 * hour) + 24 * hour
-  );
+  const period = checkInPeriod(start, end);
+  return period !== null && now >= period.opensAt && now <= period.closesAt;
 }

@@ -190,13 +190,19 @@ export function EventQuestionnaires({
   selectionVisit?: number;
 }) {
   const [settings, setSettings] = useState<Recruitment>();
+  const [rosterVerified, setRosterVerified] = useState(false);
+  const rosterRequest = useRef(0);
   const [access, setAccess] = useState<Access>();
   const [targetDraft, setTargetDraft] = useState<string>();
   const targets = targetDraft ?? settings?.targets.join("\n") ?? "";
   const [followersCursor, setFollowersCursor] = useState<string | null>(null);
   const [unimportedFollowers, setUnimportedFollowers] = useState<string[]>([]);
   const [previousId, setPreviousId] = useState("");
-  const [previousTargets, setPreviousTargets] = useState<string[] | null>(null);
+  const previousSelection = useRef(0);
+  const [previousRoster, setPreviousRoster] = useState<{sourceId: string; targets: string[]} | null>(null);
+  const previousSource = previous.find(event => event.id === previousId);
+  const previousTargets = previousSource && previousRoster?.sourceId === previousSource.id
+    ? previousRoster.targets : undefined;
   const [polls, setPolls] = useState<Poll[]>([]);
   const [nextPollPage, setNextPollPage] = useState<string | null>(null);
   const [selectedPoll, setSelectedPoll] = useState<Poll>();
@@ -233,6 +239,7 @@ export function EventQuestionnaires({
   const draft = JSON.stringify([title, deadline, audience, questions, requestId, preview?.[audience].revision]);
   const confirmed = confirmation === draft;
   const [previewOpen, setPreviewOpen] = useState(false);
+  const previewDetails = useRef<HTMLDetailsElement>(null);
   const questionErrors = questions.map(question => {
     if (!question.label.trim()) return "設問を入力してください。";
     if (question.kind === "text") return "";
@@ -279,15 +286,16 @@ export function EventQuestionnaires({
     let active = true;
     const options = {eventId};
     if (owner) {
+      const requestId = ++rosterRequest.current;
       void request<Recruitment>("recruitmentList", options)
         .then((r) => {
-          if (active) {
+          if (active && rosterRequest.current === requestId) {
             setSettings(r);
-
+            setRosterVerified(true);
           }
         })
         .catch((e) => {
-          if (active) setError(getFirebaseErrorMessage(e));
+          if (active && rosterRequest.current === requestId) setError(getFirebaseErrorMessage(e));
         });
     } else {
       void request<Access>("recruitmentStatus", options)
@@ -310,7 +318,6 @@ export function EventQuestionnaires({
     setReady(false);
     if (!selected) return;
     const input = { eventId, pollId: selected };
-    setSelectedPoll(undefined);
     void request<Poll>("pollGet", input)
       .then((value) => { if (active) {
           setSelectedPoll(value);
@@ -450,7 +457,11 @@ export function EventQuestionnaires({
               参照する前回のイベント
               <select
                 value={previousId}
-                onChange={(e) => {setPreviousId(e.target.value); setPreviousTargets(null);}}
+                onChange={(e) => {
+                  previousSelection.current++;
+                  setPreviousId(e.target.value);
+                  setPreviousRoster(null);
+                }}
               >
                 <option value="">選択してください</option>
                 {previous
@@ -467,11 +478,16 @@ export function EventQuestionnaires({
               disabled={busy || !previousId || !settings?.open}
               onClick={() =>
                 void run(async () => {
+                  const sourceId = previousId;
+                  const selection = previousSelection.current;
                   const r = await scoped<{ targets: string[] }>(
                     "recruitmentSave",
-                    { previousEventId: previousId },
-                  );
-                  setPreviousTargets(r.targets);
+                    { previousEventId: sourceId },
+                  ).catch(error => {
+                    if (previousSelection.current === selection) throw error;
+                  });
+                  if (!r || previousSelection.current !== selection) return "";
+                  setPreviousRoster({sourceId, targets: r.targets});
                   return "前回の対象を取得しました。追加または置き換えを選択してください。";
                 }, false)
               }
@@ -480,19 +496,19 @@ export function EventQuestionnaires({
             </button>
           </div>
           {previousTargets && <div className="event-tool-row">
-            <small>前回の有効な対象 {previousTargets.length}人・新規 {
+            <small>参照元「{previousSource?.title}」・有効な対象 {previousTargets.length}人・新規 {
               previousTargets.filter(id => !targets.split(/\s+/).includes(id)).length
             }人</small>
             <button type="button" disabled={busy} onClick={() => void run(async () => {
               const merged = [...new Set([...targets.split(/\s+/).filter(Boolean), ...previousTargets])];
               if (merged.length > 100) throw new Error("現在の入力と合わせると100人を超えます。対象を確認してください。");
               setTargetDraft(merged.join("\n"));
-              setPreviousTargets(null);
+              setPreviousRoster(null);
               return "前回の対象を追加しました。確認して保存してください。";
             }, false)}>現在の入力に追加</button>
             <button type="button" disabled={busy} onClick={() => {
               setTargetDraft(previousTargets.join("\n"));
-              setPreviousTargets(null);
+              setPreviousRoster(null);
             }}>前回の対象で置き換え</button>
           </div>}
           <button
@@ -500,17 +516,22 @@ export function EventQuestionnaires({
             disabled={busy || !settings?.open}
             onClick={() =>
               void run(async () => {
-                await scoped("recruitmentSave", {
+                const saved = await scoped<{targets: string[]}>("recruitmentSave", {
                   targets: targets.trim().split(/\s+/).filter(Boolean),
                 });
+                rosterRequest.current++;
+                setRosterVerified(false);
+                setSettings(current => current && {...current, targets: saved.targets});
                 setTargetDraft(undefined);
+                reloadRoster(n => n + 1);
                 return "募集対象を保存しました。";
-              })
+              }, false)
             }
           >
             募集対象を保存
           </button>
-          {settings && (
+          {settings && !rosterVerified && <p role="status">最新の対象の集計結果を確認できるまで再案内できません。</p>}
+          {settings && rosterVerified && (
             <p>
               申込済み {settings.applied}人・不参加 {settings.notComing}
               人・未回答 {settings.missing}人
@@ -518,7 +539,7 @@ export function EventQuestionnaires({
           )}
           <button
             type="button"
-            disabled={busy || !settings?.open || !settings.missing ||
+            disabled={busy || !rosterVerified || !settings?.open || !settings.missing ||
                 targets !== settings.targets.join("\n")}
             onClick={() =>
               void run(async () => {
@@ -527,13 +548,15 @@ export function EventQuestionnaires({
               })
             }
           >
-            未回答 {settings?.missing ?? 0} 人に再案内
+            {rosterVerified ? `未回答 ${settings?.missing ?? 0} 人に再案内` : "未回答者に再案内"}
           </button>
           {settings && targets !== settings.targets.join("\n") &&
             <p>再案内の前に変更を保存するか、対象を再取得してください。</p>}
           <button type="button" disabled={busy} onClick={() => void run(async () => {
+            rosterRequest.current++;
             const updated = await scoped<Recruitment>("recruitmentList");
             setSettings(updated);
+            setRosterVerified(true);
             setTargetDraft(undefined);
             return "保存済みの募集対象を再取得しました。";
           }, false)}>編集を破棄して対象を再取得</button>
@@ -594,8 +617,8 @@ export function EventQuestionnaires({
                   setConfirmation("");
                   setTitle("");
                   refresh(n => n + 1);
-                  return result.sent ? `${result.sent}人に初回通知を送信しました。` :
-                    "新たに初回通知を送信した参加者はいません。配信状況をご確認ください。";
+                  return result.sent ? `「${title.trim()}」の初回通知を${result.sent}人に送りました。` :
+                    `「${title.trim()}」の初回通知が新たに届いた参加者はいません。配信状況をご確認ください。`;
                 } catch (error) {
                   const saved = await scoped<Poll>("pollGet", {pollId: requestId}).catch(() => undefined);
                   if (saved || (error as {code?: string}).code === "functions/already-exists") {
@@ -604,8 +627,8 @@ export function EventQuestionnaires({
                     setPublishedConflict(true);
                     refresh(n => n + 1);
                     setError(saved?.pending
-                      ? "アンケートを保存しました。未送信の通知から配信を再開してください。"
-                      : "保存したアンケートの配信状況を確認してください。");
+                      ? `「${saved.title}」を保存しました。未送信の通知から配信を再開してください。`
+                      : `「${saved?.title ?? title.trim()}」の配信状況を確認してください。`);
                     return "";
                   }
                   const code = (error as {code?: string}).code;
@@ -619,169 +642,179 @@ export function EventQuestionnaires({
               }, false);
             }}
           >
-            <label>
-              タイトル
-              <input
-                required
-                maxLength={100}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-            </label>
-            <label>
-              対象
-              <select
-                value={audience}
-                onChange={(e) => setAudience(e.target.value as Audience)}
-              >
-                <option value="confirmed">参加確定・出席済み</option>
-                <option value="applicants">有効な申込者全員</option>
-              </select>
-            </label>
-            <label>
-              回答期限（日本時間）
-              <input
-                type="datetime-local"
-                value={deadline}
-                onChange={(e) => setDeadline(e.target.value)}
-                required
-              />
-            </label>
-            <fieldset>
-              <legend>設問テンプレートを追加</legend>
-              <div className="event-tool-row">
-                {pollTemplates.map(({name, ...question}) => (
-                  <button key={name} type="button" disabled={questions.length >= 8}
-                    onClick={() => setQuestions((current) => current.length === 1 && !current[0]?.label && !current[0]?.options
-                      ? [question] : [...current, question])}>{name}</button>
-                ))}
-              </div>
-            </fieldset>
-            {questions.map((q, i) => (
-              <fieldset key={i}>
-                <legend>質問 {i + 1}</legend>
-                <label>
-                  設問
-                  <input
-                    required
-                    maxLength={120}
-                    value={q.label}
-                    onChange={(e) =>
-                      setQuestions((list) =>
-                        list.map((a, n) =>
-                          n === i ? { ...a, label: e.target.value } : a,
-                        ),
-                      )
-                    }
-                  />
-                </label>
-                <label>
-                  回答形式
-                  <select
-                    value={q.kind}
-                    onChange={(e) =>
-                      setQuestions((list) =>
-                        list.map((a, n) =>
-                          n === i ? { ...a, kind: e.target.value } : a,
-                        ),
-                      )
-                    }
-                  >
-                    <option value="dates">参加可能な候補日</option>
-                    <option value="single">単一選択</option>
-                    <option value="multiple">複数選択</option>
-                    <option value="text">自由記述</option>
-                  </select>
-                </label>
-                {q.kind !== "text" && (
+            <fieldset className="poll-create-fields" disabled={busy}>
+              <label>
+                タイトル
+                <input
+                  required
+                  maxLength={100}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
+              </label>
+              <label>
+                対象
+                <select
+                  value={audience}
+                  onChange={(e) => setAudience(e.target.value as Audience)}
+                >
+                  <option value="confirmed">参加確定・出席済み</option>
+                  <option value="applicants">有効な申込者全員</option>
+                </select>
+              </label>
+              <label>
+                回答期限（日本時間）
+                <input
+                  type="datetime-local"
+                  value={deadline}
+                  onChange={(e) => setDeadline(e.target.value)}
+                  required
+                />
+              </label>
+              <fieldset>
+                <legend>設問テンプレートを追加</legend>
+                <div className="event-tool-row">
+                  {pollTemplates.map(({name, ...question}) => (
+                    <button key={name} type="button" disabled={questions.length >= 8}
+                      onClick={() => setQuestions((current) => current.length === 1 && !current[0]?.label && !current[0]?.options
+                        ? [question] : [...current, question])}>{name}</button>
+                  ))}
+                </div>
+              </fieldset>
+              {questions.map((q, i) => (
+                <fieldset key={i}>
+                  <legend>質問 {i + 1}</legend>
                   <label>
-                    選択肢（1行に1件、2〜16件、各80文字まで）
-                    <textarea
+                    設問
+                    <input
                       required
-                      value={q.options}
+                      maxLength={120}
+                      value={q.label}
                       onChange={(e) =>
                         setQuestions((list) =>
                           list.map((a, n) =>
-                            n === i ? { ...a, options: e.target.value } : a,
+                            n === i ? { ...a, label: e.target.value } : a,
                           ),
                         )
                       }
                     />
                   </label>
-                )}
-                {questionErrors[i] && <p>{questionErrors[i]}</p>}
-                {questions.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmation("");
-                      setQuestions(list => list.filter((_, n) => n !== i));
-                    }}
-                  >
-                    この設問を削除
-                  </button>
-                )}
-              </fieldset>
-            ))}
-            <button
-              type="button"
-              disabled={questions.length >= 8}
-              onClick={() => {
+                  <label>
+                    回答形式
+                    <select
+                      value={q.kind}
+                      onChange={(e) =>
+                        setQuestions((list) =>
+                          list.map((a, n) =>
+                            n === i ? { ...a, kind: e.target.value } : a,
+                          ),
+                        )
+                      }
+                    >
+                      <option value="dates">参加可能な候補日</option>
+                      <option value="single">単一選択</option>
+                      <option value="multiple">複数選択</option>
+                      <option value="text">自由記述</option>
+                    </select>
+                  </label>
+                  {q.kind !== "text" && (
+                    <label>
+                      選択肢（1行に1件、2〜16件、各80文字まで）
+                      <textarea
+                        required
+                        value={q.options}
+                        onChange={(e) =>
+                          setQuestions((list) =>
+                            list.map((a, n) =>
+                              n === i ? { ...a, options: e.target.value } : a,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                  )}
+                  {questionErrors[i] && <p>{questionErrors[i]}</p>}
+                  {questions.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmation("");
+                        setQuestions(list => list.filter((_, n) => n !== i));
+                      }}
+                    >
+                      この設問を削除
+                    </button>
+                  )}
+                </fieldset>
+              ))}
+              <button
+                type="button"
+                disabled={questions.length >= 8}
+                onClick={() => {
+                  setConfirmation("");
+                  setQuestions((list) => [
+                    ...list,
+                    { label: "", kind: "single", options: "" },
+                  ]);
+                }}
+              >
+                設問を追加
+              </button>
+              {deadline && deadlineInvalid && <p>回答期限を現在より後、365日以内にしてください。</p>}
+              <p>配信対象 {recipientCount ?? "確認中"} 人（上限5,000人・送信時に再確認）</p>
+              <button type="button" disabled={busy} onClick={() => void run(async () => {
                 setConfirmation("");
-                setQuestions((list) => [
-                  ...list,
-                  { label: "", kind: "single", options: "" },
-                ]);
-              }}
-            >
-              設問を追加
-            </button>
-            {deadline && deadlineInvalid && <p>回答期限を現在より後、365日以内にしてください。</p>}
-            <p>配信対象 {recipientCount ?? "確認中"} 人（上限5,000人・送信時に再確認）</p>
-            <button type="button" disabled={busy} onClick={() => void run(async () => {
-              setConfirmation("");
-              setPreview(await scoped<AudiencePreview>("pollPreview"));
-              return "最新の配信対象を取得しました。";
-            }, false)}>配信対象を更新</button>
-            {recipientCount === 0 && <p>配信対象がいません。対象を変更するか、参加状況を確認してください。</p>}
-            <details open={previewOpen} onToggle={e => setPreviewOpen(e.currentTarget.open)}>
-              <summary>配信内容をプレビュー</summary>
-              <h3>{title || "タイトル未入力"}</h3>
-              <p>すべての設問に回答が必要です。</p>
-              <p>{audience === "confirmed" ? "参加確定・出席済み" : "有効な申込者全員"} · {recipientCount ?? "確認中"}人</p>
-              <p>回答期限 {deadline ? Number.isFinite(deadlineMillis) ? format.format(deadlineMillis) : "日時を確認してください" : "未入力"}（日本時間）</p>
-              <p>回答者の氏名と回答は主催者が確認できます。</p>
-              <ol>
-                {questions.map((question, index) => (
-                  <li key={index}>
-                    <strong>{question.label || "設問未入力"}</strong>
-                    {question.kind === "text" ? <p>自由記述</p> : (
-                      <><p>{question.kind === "single" ? "単一選択" : question.kind === "dates" ? "参加可能な候補日（複数選択）" : "複数選択"}</p><ul>{question.options.split("\n").filter(line => line.trim()).map((line, n) => <li key={n}>{line.trim()}</li>)}</ul></>
-                    )}
-                  </li>
-                ))}
-              </ol>
-            </details>
-            <label>
-                <input type="checkbox" required checked={confirmed} disabled={invalidDraft || busy || !previewOpen}
-                  onChange={e => { e.stopPropagation(); setConfirmation(e.target.checked ? draft : ""); }} />
-                宛先・設問・締切を確認しました
-            </label>
-            <div className="poll-submit-actions">
-              <button type="submit" className="primary-action"
-                disabled={busy || publishedConflict || invalidDraft || !confirmed || !recipientCount || recipientCount > 5000}>
-                配信
-              </button>
-            </div>
-            {publishedConflict && (
-              <button type="button" onClick={() => {
-                newRequestId(crypto.randomUUID());
-                setPublishedConflict(false);
-                setError("");
-              }}>
-                入力内容を別のアンケートとして使う
-              </button>
-            )}
+                setPreview(await scoped<AudiencePreview>("pollPreview"));
+                return "最新の配信対象を取得しました。";
+              }, false)}>配信対象を更新</button>
+              {recipientCount === 0 && <p>配信対象がいません。対象を変更するか、参加状況を確認してください。</p>}
+              <details ref={previewDetails} open={previewOpen} onToggle={e => setPreviewOpen(e.currentTarget.open)}>
+                <summary>配信内容をプレビュー</summary>
+                <h3>{title || "タイトル未入力"}</h3>
+                <p>すべての設問に回答が必要です。</p>
+                <p>{audience === "confirmed" ? "参加確定・出席済み" : "有効な申込者全員"} · {recipientCount ?? "確認中"}人</p>
+                <p>回答期限 {deadline ? Number.isFinite(deadlineMillis) ? format.format(deadlineMillis) : "日時を確認してください" : "未入力"}（日本時間）</p>
+                <p>回答者の氏名と回答は主催者が確認できます。</p>
+                <ol>
+                  {questions.map((question, index) => (
+                    <li key={index}>
+                      <strong>{question.label || "設問未入力"}</strong>
+                      {question.kind === "text" ? <p>自由記述</p> : (
+                        <><p>{question.kind === "single" ? "単一選択" : question.kind === "dates" ? "参加可能な候補日（複数選択）" : "複数選択"}</p><ul>{question.options.split("\n").filter(line => line.trim()).map((line, n) => <li key={n}>{line.trim()}</li>)}</ul></>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </details>
+              {busy ? <p>処理の完了をお待ちください。</p>
+                : invalidDraft ? <p>タイトル・期限・設問を入力すると内容を確認できます。</p>
+                : !previewOpen ? <button type="button" onClick={() => {
+                  setPreviewOpen(true);
+                  previewDetails.current?.querySelector("summary")?.focus();
+                }}>内容を確認</button>
+                : !confirmed ? <p>プレビューで内容を確認し、下の欄にチェックしてください。編集後は再確認が必要です。</p>
+                : <p>配信内容を確認済みです。</p>}
+              <label>
+                  <input type="checkbox" required checked={confirmed} disabled={invalidDraft || busy || !previewOpen}
+                    onChange={e => { e.stopPropagation(); setConfirmation(e.target.checked ? draft : ""); }} />
+                  宛先・設問・締切を確認しました
+              </label>
+              <div className="poll-submit-actions">
+                <button type="submit" className="primary-action"
+                  disabled={busy || publishedConflict || invalidDraft || !confirmed || !recipientCount || recipientCount > 5000}>
+                  配信
+                </button>
+              </div>
+              {publishedConflict && (
+                <button type="button" onClick={() => {
+                  newRequestId(crypto.randomUUID());
+                  setPublishedConflict(false);
+                  setError("");
+                }}>
+                  入力内容を別のアンケートとして使う
+                </button>
+              )}
+            </fieldset>
           </form>
         </details>
       )}
@@ -823,7 +856,8 @@ export function EventQuestionnaires({
             <button type="button" disabled={busy} onClick={() => void run(async () => {
               const result = await scoped<{sent?: number}>("pollResume",{pollId:poll.id});
               refresh(n => n + 1);
-              return result.sent ? `${result.sent}人に初回通知を送信しました。` : "今回、新たに通知した参加者はいません。";
+              return result.sent ? `「${poll.title}」の初回通知を${result.sent}人に送りました。` :
+                `「${poll.title}」の初回通知が新たに届いた参加者はいません。`;
             }, false)}>未送信の通知を再開</button>}
           <p>配信対象　{poll.audience === "confirmed" ? "参加確定・出席済み" : "有効な申込者全員"}</p>
           {poll.deadline <= Date.now() && <p>回答受付は終了しました。</p>}
@@ -837,13 +871,18 @@ export function EventQuestionnaires({
               {poll.reminderAt && <p>予約中 {format.format(poll.reminderAt)}（日本時間）</p>}
               <p>締切の15分より前に予約してください。予約時刻以降に、未回答の対象者へ通知します。</p>
               <label>通知予定（日本時間）
-                <input type="datetime-local" value={reminderInput}
+                <input type="datetime-local" value={reminderInput} disabled={busy}
                   min={formatReminderInput(Date.now() + 60_000)} max={formatReminderInput(poll.deadline - 16 * 60_000)}
                   onChange={(e) => setReminderInput(e.target.value)} />
               </label>
+              {reminderDrafts[poll.id] !== undefined && <p>通知予定の変更は未保存です。</p>}
               <div className="event-tool-row">
                 <button type="button" disabled={busy || !reminderInput} onClick={() => void run(async () => {
-                  await scoped("pollSetReminder", {pollId: poll.id, at: tokyoTime(reminderInput).getTime()});
+                  const at = tokyoTime(reminderInput).getTime();
+                  await scoped("pollSetReminder", {pollId: poll.id, at});
+                  setSelectedPoll(current => current?.id === poll.id
+                    ? {...current, reminderAt: at, reminderResult: undefined, reminderCount: undefined, reminderSentAt: undefined}
+                    : current);
                   setReminderDrafts(drafts => {
                     const next = {...drafts};
                     delete next[poll.id];
@@ -854,6 +893,7 @@ export function EventQuestionnaires({
                 }, false)}>予約を保存</button>
                 {poll.reminderAt && <button type="button" disabled={busy} onClick={() => void run(async () => {
                   await scoped("pollSetReminder", {pollId: poll.id, at: null});
+                  setSelectedPoll(current => current?.id === poll.id ? {...current, reminderAt: null} : current);
                   setReminderDrafts(drafts => {
                     const next = {...drafts};
                     delete next[poll.id];

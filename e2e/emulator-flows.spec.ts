@@ -1993,7 +1993,7 @@ test("student can open the planning dashboard and submit an event plan", async (
     await expectNoHorizontalOverflow(page);
   });
 
-  test("#124 #127 #135 reconfirms poll edits and retains unsaved targets", async ({page}, testInfo) => {
+  test("#124 #127 #135 #207 #208 locks the submitted poll and retains unsaved targets", async ({page}, testInfo) => {
     testInfo.setTimeout(60000);
     const eventTitle = `E2E 地域交流会 ${projectVariant(testInfo.project.name)}`;
     await login(page, organizationEmail(testInfo.project.name));
@@ -2012,7 +2012,8 @@ test("student can open the planning dashboard and submit an event plan", async (
     await form.getByLabel(/回答期限/).fill(new Date(Date.now()+86400000).toISOString().slice(0,16));
     await form.getByLabel("設問",{exact:true}).fill("希望日");
     await form.getByLabel(/選択肢/).fill("月曜\n火曜");
-    await form.getByText("配信内容をプレビュー",{exact:true}).click();
+    await form.getByRole("button", {name:"内容を確認",exact:true}).click();
+    await expect(form.getByText("配信内容をプレビュー",{exact:true})).toBeFocused();
     const confirm = form.getByRole("checkbox");
     const submit = form.getByRole("button", {name:"配信",exact:true});
     await expect(submit).toBeDisabled();
@@ -2021,23 +2022,55 @@ test("student can open the planning dashboard and submit an event plan", async (
     await expect(submit).toBeEnabled();
     // Persist only a mock poll in this browser, with a lost first response.
     let saved: Record<string, unknown> | undefined;
+    const initialDelivery = Promise.withResolvers<void>();
+    const nextDelivery = Promise.withResolvers<void>();
+    const previousRoster = Promise.withResolvers<void>();
     await page.route("**/eventQuestionnaires", async route => {
       if(route.request().method() !== "POST") return route.continue();
       const data=route.request().postDataJSON().data;
       if(data.action==="pollCreate") {
         if(!saved) {
-          saved={...data, id:data.pollId, eventTitle, startAt:Date.now()};
+          saved={...data, id:data.pollId, eventTitle, startAt:Date.now(), pending:true};
+          await initialDelivery.promise;
           return route.abort("failed");
         }
-        return route.fulfill({status:409,json:{error:{status:"ALREADY_EXISTS",message:"Published"}}});
+        saved={...data, id:data.pollId, eventTitle, startAt:Date.now(), pending:false};
+        await nextDelivery.promise;
+        return route.fulfill({json:{result:{sent:1}}});
+      }
+      if (data.action === "recruitmentSave" && data.previousEventId) {
+        await previousRoster.promise;
+        return route.fulfill({json:{result:{targets:["other-event-id"]}}});
+      }
+      if (data.action === "pollResume") {
+        saved = {...saved, pending:false};
+        return route.fulfill({json:{result:{sent:1}}});
       }
       if(data.action==="pollGet") return route.fulfill({json:{result:saved}});
       if(data.action==="pollSummary") return route.fulfill({json:{result:{responses:[],count:1}}});
       if(data.action==="pollRemind") return route.fulfill({json:{result:{sent:1}}});
       return route.continue();
     });
+    const source = tools.getByLabel("参照する前回のイベント");
+    await source.selectOption({index:1});
+    const loadSource = tools.getByRole("button", {name:"前回の対象を読み込む"});
+    await loadSource.click();
+    await expect(loadSource).toBeDisabled();
+    await source.selectOption({index:2});
+    previousRoster.resolve();
+    await expect(loadSource).toBeEnabled();
+    await expect(tools.getByRole("button", {name:"現在の入力に追加"})).toHaveCount(0);
+    await expect(tools.getByRole("button", {name:"前回の対象で置き換え"})).toHaveCount(0);
+    await expect(targets).toHaveValue("draft-id");
     await submit.click();
-    await expect(tools.getByRole("alert")).toBeVisible();
+    await expect(form.getByLabel("タイトル")).toBeDisabled();
+    await expect(form.getByLabel("設問", {exact:true})).toBeDisabled();
+    await expect.poll(() => saved?.title).toBe("回答の確認");
+    initialDelivery.resolve();
+    await expect(tools.getByRole("alert")).toContainText("回答の確認");
+    await expect(form.getByLabel("タイトル")).toHaveValue("回答の確認");
+    await tools.getByRole("button", {name:"未送信の通知を再開"}).click();
+    await expect(tools.getByRole("status").filter({hasText:"回答の確認"})).toBeVisible();
     await expect(confirm).not.toBeChecked();
     await expect(submit).toBeDisabled();
     await expect(tools.getByText("配信対象　有効な申込者全員",{exact:true})).toBeVisible();
@@ -2051,6 +2084,178 @@ test("student can open the planning dashboard and submit an event plan", async (
     await tools.getByRole("button",{name:"入力内容を別のアンケートとして使う"}).click();
     await form.getByLabel("タイトル").fill("別の調整");
     await expect(submit).toBeDisabled();
+    await confirm.check();
+    await submit.click();
+    await expect(form.getByLabel("タイトル")).toBeDisabled();
+    await expect.poll(() => saved?.title).toBe("別の調整");
+    nextDelivery.resolve();
+    await expect(tools.getByRole("status").filter({hasText:"別の調整"})).toBeVisible();
+    await expect(form.getByLabel("タイトル")).toHaveValue("");
+  });
+
+  test("#210 #211 preserves saved values while dependent data is reloaded", async ({page}, testInfo) => {
+    const eventTitle = `E2E 地域交流会 ${projectVariant(testInfo.project.name)}`;
+    const deadline = Date.now() + 86400000;
+    const poll = {id: "test-reminder", title: "通知予約", eventTitle, deadline,
+      questions: [{kind: "text", label: "連絡", options: []}], audience: "confirmed"};
+    const settings = {targets: ["old-id"], applied: 0, notComing: 0, missing: 1, preview: ["old-id"], open: true};
+    const refresh = Promise.withResolvers<void>();
+    const saveReminder = Promise.withResolvers<void>();
+    const cancelReminder = Promise.withResolvers<void>();
+    let savedTargets = false;
+    let reminderAt: number | null = null;
+    await page.route("**/eventQuestionnaires", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const data = route.request().postDataJSON().data;
+      const result = async (value: unknown) => route.fulfill({json:{result:value}});
+      switch (data.action) {
+        case "recruitmentList":
+          if (!savedTargets) return result(settings);
+          await refresh.promise;
+          return route.fulfill({status:503,json:{error:{status:"UNAVAILABLE",message:"集計の再取得に失敗しました"}}});
+        case "recruitmentSave":
+          savedTargets = true;
+          return result({targets: data.targets});
+        case "pollPage": return result({polls:[poll],next:null});
+        case "pollGet": return result({...poll,reminderAt});
+        case "pollSummary": return result({responses:[],count:1});
+        case "pollSetReminder":
+          if (data.at === null) {
+            await cancelReminder.promise;
+            return route.fulfill({status:503,json:{error:{status:"UNAVAILABLE",message:"予約の解除に失敗しました"}}});
+          }
+          await saveReminder.promise;
+          reminderAt = data.at;
+          return result({ok:true});
+        default: return route.continue();
+      }
+    });
+    await login(page, organizationEmail(testInfo.project.name));
+    await page.getByRole("button", {name:/^イベント/}).click();
+    await page.getByRole("textbox", {name:"企画したイベントを検索"}).fill(eventTitle);
+    await page.getByRole("button", {name:new RegExp(escapeRegExp(eventTitle)+" .* 公開中")}).click();
+    await page.getByRole("navigation", {name:"イベント管理"}).getByRole("button", {name:"回答",exact:true}).click();
+    const tools = page.getByRole("region", {name:"募集案内と追加アンケート"});
+    await tools.getByText("募集対象と未回答者への案内", {exact:true}).click();
+    const targets = tools.getByLabel(/募集案内用ID/);
+    await expect(targets).toHaveValue("old-id");
+    await targets.fill("new-id");
+    await tools.getByRole("button", {name:"募集対象を保存"}).click();
+    const remind = tools.getByRole("button", {name:"未回答者に再案内",exact:true});
+    await expect(remind).toBeDisabled();
+    await expect(targets).toHaveValue("new-id");
+    refresh.resolve();
+    await expect(tools.getByRole("alert")).toBeVisible();
+    await expect(targets).toHaveValue("new-id");
+
+    await tools.getByRole("combobox", {name:"追加アンケート"}).selectOption(poll.id);
+    await tools.getByText("締切前の自動リマインド", {exact:true}).click();
+    const time = tools.getByLabel("通知予定（日本時間）");
+    const date = new Date(Date.now() + 12 * 3600000).toISOString().slice(0,16);
+    await time.fill(date);
+    await expect(tools.getByText("通知予定の変更は未保存です。")).toBeVisible();
+    await tools.getByRole("button", {name:"予約を保存"}).click();
+    await expect(time).toBeDisabled();
+    saveReminder.resolve();
+    await expect(tools.getByText(/予約中/)).toBeVisible();
+    await expect(time).toHaveValue(date);
+    await expect(time).toBeEnabled();
+    const nextDate = new Date(Date.now() + 13 * 3600000).toISOString().slice(0,16);
+    await time.fill(nextDate);
+    await tools.getByRole("button", {name:"予約を解除"}).click();
+    await expect(time).toBeDisabled();
+    cancelReminder.resolve();
+    await expect(tools.getByRole("alert")).toBeVisible();
+    await expect(time).toHaveValue(nextDate);
+    await expect(tools.getByText(/予約中/)).toBeVisible();
+  });
+
+  test("#212 suspends organizer poll reads while hidden and avoids overlapping refreshes", async ({page}, testInfo) => {
+    const deadline = Date.now() + 86_400_000;
+    let firstPageCalls = 0;
+    const completeRefresh = Promise.withResolvers<void>();
+    await page.addInitScript(() => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable:true, get:() => document.documentElement?.dataset.testVisibility ?? "visible",
+      });
+    });
+    await page.route("**/eventQuestionnaires", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const data = route.request().postDataJSON().data;
+      if (data.action !== "pollWorkloadPage") return route.continue();
+      if (!data.after && ++firstPageCalls === 2) await completeRefresh.promise;
+      return route.fulfill({json:{result:{
+        items:[{id:data.after ? "two" : "one", title:data.after ? "第2ページ・取得" + firstPageCalls + "回目" : "第1ページ", deadline, answered:0, total:1}],
+        next:data.after ? null : "two",
+      }}});
+    });
+    await page.clock.install();
+    const eventTitle = `E2E 地域交流会 ${projectVariant(testInfo.project.name)}`;
+    await login(page, organizationEmail(testInfo.project.name));
+    await page.getByRole("button", {name:/^イベント/}).click();
+    await page.getByRole("textbox", {name:"企画したイベントを検索"}).fill(eventTitle);
+    await page.getByRole("button", {name:new RegExp(escapeRegExp(eventTitle)+" .* 公開中")}).click();
+    await page.getByRole("navigation", {name:"イベント管理"}).getByRole("button", {name:"概要",exact:true}).click();
+    await expect(page.getByRole("button", {name:/第2ページ/})).toBeVisible();
+    const changeVisibility = async (visibility: "hidden" | "visible") => page.evaluate(value => {
+      document.documentElement.dataset.testVisibility = value;
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, visibility);
+    await changeVisibility("hidden");
+    await page.clock.fastForward(60_000);
+    await page.clock.fastForward(60_000);
+    expect(firstPageCalls).toBe(1);
+    await changeVisibility("visible");
+    await expect.poll(() => firstPageCalls).toBe(2);
+    await page.clock.fastForward(60_000);
+    await changeVisibility("visible");
+    expect(firstPageCalls).toBe(2);
+    completeRefresh.resolve();
+    await expect(page.getByRole("button", {name:/第2ページ/})).toBeVisible();
+  });
+
+  test("#213 keeps earlier pending polls when the next event page fails", async ({page}, testInfo) => {
+    await page.route(/\/src\/repositories\/studentRepository\.ts(?:\?.*)?$/, async route => {
+      const response = await route.fetch();
+      const source = await response.text();
+      const original = "export const subscribeStudentApplications =";
+      expect(source).toContain(original);
+      await route.fulfill({response,body:source.replace(original,"const subscribeRealApplications =") + `
+        export const subscribeStudentApplications = (uid, onValue, onError, limit, onHasMore) =>
+          subscribeRealApplications(uid, (apps) => {
+            onValue(Array.from({length:31}, (_, i) => ({
+              ...apps[0], id:"example-app-" + i, eventId:"example-event-" + i, status:"confirmed",
+            })));
+          }, onError, limit, onHasMore);
+      `});
+    });
+    let retry = false;
+    const deadline = Date.now() + 86_400_000;
+    await page.route("**/eventQuestionnaires", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const data = route.request().postDataJSON().data;
+      if (data.action !== "pendingPolls") return route.continue();
+      const second = data.eventIds.includes("example-event-30");
+      if (second && !retry) {
+        return route.fulfill({status:503,json:{error:{status:"UNAVAILABLE",message:"ページ取得失敗"}}});
+      }
+      return route.fulfill({json:{result:[{
+        id:"question", eventId:second ? "example-event-30" : "example-event-0",
+        title:second ? "追加の回答先" : "取得済みの回答先", eventTitle:"表示確認",
+        deadline:deadline + (second ? 0 : 60_000),
+      }]}});
+    });
+    await login(page, studentEmail(testInfo.project.name));
+    const region = page.getByRole("region", {name:"対応が必要なイベント"});
+    const first = region.getByRole("button", {name:/取得済みの回答先/});
+    await expect(first).toBeEnabled();
+    await region.getByRole("button", {name:"他の参加先の未回答を探す"}).click();
+    await expect(region.getByRole("status")).toBeVisible();
+    await expect(first).toBeEnabled();
+    retry = true;
+    await region.getByRole("button", {name:"再試行"}).click();
+    await expect(region.getByRole("status")).toHaveCount(0);
+    await expect(region.getByRole("button", {name:/の回答先/})).toHaveText([/追加の回答先/, /取得済みの回答先/]);
   });
 
   test("organization can complete participant management and reporting flows", async ({
@@ -2081,6 +2286,20 @@ test("student can open the planning dashboard and submit an event plan", async (
         qrCode.evaluate((image: HTMLImageElement) => image.naturalWidth),
       )
       .toBe(280);
+    const now = Date.now();
+    const setCheckInTime = async (offset: number) => {
+      await page.clock.setFixedTime(now + offset);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    };
+    await setCheckInTime(-4 * 3600000);
+    await expect(qrCode).toHaveCount(0);
+    await expect(page.getByText("受付開始時刻になるとQRと受付コードを配布できます。")).toBeVisible();
+    await setCheckInTime(0);
+    await expect(qrCode).toBeVisible();
+    await setCheckInTime(27 * 3600000);
+    await expect(qrCode).toHaveCount(0);
+    await expect(page.getByText("QR・コード受付は終了しました。")).toBeVisible();
+    await setCheckInTime(0);
     await management.getByRole("button", {name:"参加者",exact:true}).click();
     const applicant = page
       .locator(".applicant-row")
