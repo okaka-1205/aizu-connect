@@ -6,6 +6,7 @@ import { getFirebaseErrorMessage } from "../../lib/appLogic";
 import type { ChannelState, EmailSetting } from "./NotificationChannels";
 
 type Settings = {
+  revision: string | null;
   available: boolean;
   address: string | null;
   confirmed: boolean;
@@ -20,6 +21,7 @@ export function EventEmailSettings({ onChannelChange }: {
 }) {
   const [settings, setSettings] = useState<Settings>();
   const [draft, setDraft] = useState({ confirmed: false, cancelled: false });
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -32,15 +34,16 @@ export function EventEmailSettings({ onChannelChange }: {
       setDraft({ confirmed: data.confirmed, cancelled: data.cancelled });
     }).catch((reason) => {
       if (active) setError(getFirebaseErrorMessage(reason));
-    });
+    }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [loadAttempt]);
   useEffect(() => {
-    onChannelChange(!settings ? { state: error ? "取得できません" : "確認中" }
+    onChannelChange(loading ? { state: "確認中" }
+      : error || !settings ? { state: "取得できません" }
       : !settings.available ? { state: "利用不可" }
       : !settings.address ? { state: "メール認証が必要" }
       : { state: "設定済み", enabled: { confirmed: settings.confirmed, cancelled: settings.cancelled } });
-  }, [settings, error, onChannelChange]);
+  }, [settings, loading, error, onChannelChange]);
   const changed = settings && (
     settings.confirmed !== draft.confirmed || settings.cancelled !== draft.cancelled
   );
@@ -54,17 +57,21 @@ export function EventEmailSettings({ onChannelChange }: {
           {!settings.available && <p>現在、メール通知は利用できません。</p>}
           {settings.available && !settings.address && <p>先にメール認証を完了してください。</p>}
           <p>メールアドレスを変更した場合は、新しい宛先で受信を設定し直してください。</p>
+          <p>有効にすると配信サービスのResendに宛先と通知の種類、アプリへのリンクを送信します。イベント名、回答、個別連絡の本文は送りません。停止するにはチェックを外して保存してください。</p>
           <form onSubmit={(event) => {
             event.preventDefault();
+            if (loading || busy || !changed) return;
             setBusy(true);
             setError("");
             setNotice("");
-            void configure({ action: "save", address: settings.address, ...draft })
+            void configure({ action: "save", address: settings.address, revision: settings.revision, ...draft })
               .then(({ data }) => {
                 setSettings(data);
                 setDraft({ confirmed: data.confirmed, cancelled: data.cancelled });
                 setNotice("メール通知設定を保存しました。");
-              }).catch((reason) => setError(getFirebaseErrorMessage(reason)))
+              }).catch((reason) => setError(reason.code === "functions/aborted" || reason.code === "functions/failed-precondition"
+                ? "通知設定や宛先が変更されたか、配信が休止中です。設定を再取得して確認してください。"
+                : getFirebaseErrorMessage(reason)))
               .finally(() => setBusy(false));
           }}>
             {([
@@ -74,18 +81,21 @@ export function EventEmailSettings({ onChannelChange }: {
               <label key={key}>
                 <input
                   type="checkbox" checked={draft[key]}
-                  disabled={busy || (!canReceive && !draft[key])}
-                  onChange={(event) => setDraft({ ...draft, [key]: event.target.checked })}
+                  disabled={loading || busy || (!canReceive && !settings[key])}
+                  onChange={(event) => { setNotice(""); setDraft({ ...draft, [key]: event.target.checked }); }}
                 />
                 {label}
               </label>
             ))}
-            <button type="submit" disabled={busy || !changed}>メール通知設定を保存</button>
+            <button type="submit" disabled={loading || busy || !changed}>メール通知設定を保存</button>
           </form>
         </>
       ) : !error && <p role="status">メール通知設定を読み込み中です。</p>}
+      {loading && settings && <p role="status">メール通知設定を再取得中です。</p>}
       {error && <p role="alert">{error}{" "}
         <button type="button" onClick={() => {
+          setLoading(true);
+          setNotice("");
           setError("");
           setLoadAttempt(n => n + 1);
         }}>設定を再取得</button>

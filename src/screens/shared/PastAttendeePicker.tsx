@@ -1,3 +1,4 @@
+import { sourceLabel } from "../../lib/sourceLabel";
 import { useState } from "react";
 import { registrationNumber } from "../organization/organizationDashboardLogic";
 import { httpsCallable } from "firebase/functions";
@@ -42,10 +43,11 @@ export function PastAttendeePicker({
           <select value={source?.id ?? ""} disabled={disabled}
             onChange={event => setSourceId(event.target.value)}>
             <option value="">開催済みのイベントを選ぶ</option>
-            {pastEvents.map(event => <option key={event.id} value={event.id}>{event.title}</option>)}
+            {pastEvents.map(event => <option key={event.id} value={event.id}>{sourceLabel(event, events)}</option>)}
           </select>
         </label>
       ) : <p>参照できる開催済みイベントがありません。</p>}
+      {source && <p>参照元「{sourceLabel(source, events)}」</p>}
       {source && <AttendeePage key={source.id} eventId={eventId} source={source}
         targets={targets} disabled={disabled} onAdd={onAdd}/>}
     </details>

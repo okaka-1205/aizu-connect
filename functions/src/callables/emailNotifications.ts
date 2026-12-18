@@ -1,6 +1,5 @@
-import {createHash} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 import {FieldValue, Timestamp} from "firebase-admin/firestore";
-import {defineSecret} from "firebase-functions/params";
 import {onDocumentCreated} from "firebase-functions/v2/firestore";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import {
@@ -9,7 +8,9 @@ import {
 import {adminAuth, db} from "../lib/firebaseAdmin";
 import {readLiveEvent} from "../services/resourceLifecycle";
 
-const emailKey = defineSecret("RESEND_API_KEY");
+// Bind the provider secret only for deployments that opt into email.
+const emailSecrets = process.env.EVENT_EMAIL_FROM &&
+  process.env.FUNCTIONS_EMULATOR !== "true" ? ["RESEND_API_KEY"] : [];
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 const preference = (uid: string) =>
@@ -46,36 +47,57 @@ export const configureEventEmail = onCall(activeCallableOptions, async (r) => {
     const addressHash = address ? hash(address) : null;
     const currentAddress = addressHash !== null &&
       prior.get("addressHash") === addressHash;
+    const revision = prior.get("revision") ?? (prior.exists ? "legacy" : null);
+    const confirmed = currentAddress && prior.get("confirmed") === true;
+    const cancelled = currentAddress && prior.get("cancelled") === true;
     if (input.action === "read") {
       return {
-        available, address,
-        confirmed: currentAddress && prior.get("confirmed") === true,
-        cancelled: currentAddress && prior.get("cancelled") === true,
+        available, address, revision, confirmed, cancelled,
       };
     }
     if (input.action !== "save" || typeof input.confirmed !== "boolean" ||
       typeof input.cancelled !== "boolean") {
       throw new HttpsError("invalid-argument", "通知設定を確認してください。");
     }
+    if (revision !== input.revision || (address && input.address !== address)) {
+      throw new HttpsError("aborted", "通知設定を再取得してください。");
+    }
+    const next = randomUUID();
     if (input.confirmed || input.cancelled) {
-      if (!available || !addressHash || input.address !== address) {
+      const adding = (input.confirmed && !confirmed) ||
+        (input.cancelled && !cancelled);
+      if ((!available && adding) || !addressHash) {
         throw new HttpsError(
           "failed-precondition", "確認済みのメールアドレスを読み直してください。",
         );
       }
       tx.set(ref, {
         addressHash, confirmed: input.confirmed, cancelled: input.cancelled,
-        enabledAt: FieldValue.serverTimestamp(),
+        revision: next,
+        confirmedAt: input.confirmed ?
+          consentTime(prior, "confirmed", confirmed) : null,
+        cancelledAt: input.cancelled ?
+          consentTime(prior, "cancelled", cancelled) : null,
       });
     } else {
-      tx.delete(ref);
+      // Keep a version even when both switches are off (ABA protection).
+      tx.set(ref, {revision: next});
     }
     return {
-      available, address,
+      available, address, revision: next,
       confirmed: input.confirmed, cancelled: input.cancelled,
     };
   });
 });
+
+const enabledSince = (
+  doc: FirebaseFirestore.DocumentSnapshot, kind: keyof typeof titles,
+) => doc.get(kind + "At") ?? doc.get("enabledAt");
+
+const consentTime = (
+  doc: FirebaseFirestore.DocumentSnapshot, kind: keyof typeof titles,
+  continuous: boolean,
+) => (continuous && enabledSince(doc, kind)) || FieldValue.serverTimestamp();
 
 type Message = {to: string; subject: string; text: string; key: string};
 
@@ -89,7 +111,7 @@ type Message = {to: string; subject: string; text: string; key: string};
 export async function deliverEventEmail(
   notification: FirebaseFirestore.DocumentSnapshot,
   origin: string,
-  send: (message: Message) => Promise<boolean>,
+  send: (message: Message) => Promise<boolean | "rateLimited">,
 ) {
   const item = notification.data();
   if (!item || item.targetType !== "application") return;
@@ -117,9 +139,12 @@ export async function deliverEventEmail(
       receipt, preference(uid), db.doc(`users/${uid}`),
       db.doc(`eventApplications/${applicationId}`), notification.ref,
     );
-    if (sent.exists || !current.exists || settings.get(kind) !== true ||
+    const attempts = sent.get("attempts") ?? 0;
+    const retryable = sent.get("state") === "rateLimited" && attempts < 3;
+    if ((sent.exists && !retryable) || !current.exists ||
+      settings.get(kind) !== true ||
       settings.get("addressHash") !== addressHash ||
-      (settings.get("enabledAt")?.toMillis() ?? Infinity) > createdAt ||
+      (enabledSince(settings, kind)?.toMillis() ?? Infinity) > createdAt ||
       account.get("status") !== "active" || account.get("role") !== "student" ||
       application.get("studentId") !== uid ||
       (kind === "confirmed" && application.get("status") !== "confirmed")) {
@@ -133,11 +158,12 @@ export async function deliverEventEmail(
       tx, eventId, kind === "confirmed" ? "published" : "cancelled",
     );
     if (!event) return false;
-    tx.create(receipt, {
-      uid, state: "claimed",
+    tx.set(receipt, {
+      uid, state: "claimed", attempts: attempts + 1,
+      claimedAt: FieldValue.serverTimestamp(),
       expiresAt: Timestamp.fromMillis(createdAt + maxAge + 86400_000),
     });
-    return true;
+    return attempts + 1;
   });
   if (!claimed) return;
   let state = "skipped";
@@ -149,29 +175,38 @@ export async function deliverEventEmail(
     if (currentAddress === address &&
       currentSettings.get("addressHash") === addressHash &&
       currentSettings.get(kind) === true &&
-      (currentSettings.get("enabledAt")?.toMillis() ?? Infinity) <= createdAt) {
+      (enabledSince(currentSettings, kind)?.toMillis() ?? Infinity) <=
+        createdAt) {
+      await receipt.update({state: "sending"});
       const accepted = await send({
         to: address, key, subject: titles[kind],
         text: `Aizu Connectで${titles[kind]}。\n\n` +
           `詳細・通知設定はアプリで確認できます。\n${link.href}`,
       });
-      state = accepted ? "accepted" : "rejected";
+      state = accepted === "rateLimited" ?
+        "rateLimited" : accepted ? "accepted" : "rejected";
     }
   } catch {
     // An interrupted response might follow an accepted request.
     state = "unconfirmed";
   }
   await receipt.update({state});
+  // Only an explicit rate limit is safe to retry. Recheck consent on re-entry.
+  if (state === "rateLimited" && claimed < 3) {
+    throw new Error("Event email rate limited");
+  }
 }
 
 export const dispatchEventEmail = onDocumentCreated({
   document: "notifications/{id}",
   region: "asia-northeast1",
-  secrets: process.env.FUNCTIONS_EMULATOR === "true" ? [] : [emailKey],
+  secrets: emailSecrets,
   retry: true,
 }, async (event) => {
   const from = process.env.EVENT_EMAIL_FROM;
   if (process.env.FUNCTIONS_EMULATOR === "true" || !from || !event.data) return;
+  const key = process.env.RESEND_API_KEY;
+  if (!key) throw new Error("Email transport is not configured");
   const origin = process.env.WEB_PUSH_APP_ORIGIN ??
     "https://aizu-connect-prod.web.app";
   await deliverEventEmail(event.data, origin, async (message) => {
@@ -179,7 +214,7 @@ export const dispatchEventEmail = onDocumentCreated({
       method: "POST",
       signal: AbortSignal.timeout(15000),
       headers: {
-        "Authorization": `Bearer ${emailKey.value()}`,
+        "Authorization": `Bearer ${key}`,
         "Content-Type": "application/json",
         "Idempotency-Key": message.key,
       },
@@ -188,6 +223,7 @@ export const dispatchEventEmail = onDocumentCreated({
       }),
     });
     await response.body?.cancel();
-    return response.ok;
+    if (response.status >= 500) throw new Error("Email outcome unknown");
+    return response.status === 429 ? "rateLimited" : response.ok;
   });
 });

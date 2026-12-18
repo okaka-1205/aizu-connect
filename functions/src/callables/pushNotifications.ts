@@ -61,16 +61,19 @@ export const configureWebPush = onCall(activeCallableOptions, (request) => {
   }
   return db.runTransaction(async (tx) => {
     await activeCreator(tx, uid);
+    const available = process.env.ENABLE_WEB_PUSH === "true" &&
+      process.env.FUNCTIONS_EMULATOR !== "true";
     const pref = db.doc(`users/${uid}/webPush/preferences`);
     const previous = await tx.get(pref);
     if (action === "read" && deviceId == null) {
-      return {registered: false, preferences: previous.data() ?? null};
+      return {available, registered: false,
+        preferences: previous.data() ?? null};
     }
     const device = db.doc(`pushDevices/${deviceId}`);
     const snapshot = await tx.get(device);
     if (action === "read") {
       return {
-        registered: snapshot.get("uid") === uid,
+        available, registered: snapshot.get("uid") === uid,
         preferences: previous.data() ?? null,
       };
     }
@@ -111,7 +114,7 @@ export const configureWebPush = onCall(activeCallableOptions, (request) => {
         return effective === undefined ? [] : [[kind, effective]];
       }));
       tx.set(pref, value);
-      return {registered: true, preferences: value};
+      return {available, registered: true, preferences: value};
     }
     if (
       action !== "register" ||
@@ -154,7 +157,7 @@ export const configureWebPush = onCall(activeCallableOptions, (request) => {
     });
     const value = previous.exists ? previous.data() : newPreferences();
     if (!previous.exists) tx.set(pref, value!);
-    return {registered: true, preferences: value};
+    return {available, registered: true, preferences: value};
   });
 });
 
