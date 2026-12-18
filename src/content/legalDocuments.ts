@@ -230,6 +230,7 @@ export const legalDocuments: Record<LegalDocument, LegalDocumentContent> = {
         heading: "4. 委託先と外部サービス",
         paragraphs: [
           "運営者は、本サービスのホスティング、認証、データベース、ファイル保存、サーバー処理および不正利用防止のため、Google LLCが提供するFirebase、Google CloudおよびreCAPTCHA Enterpriseを利用し、必要な情報の取扱いを委託します。",
+          "希望者へのイベント通知メールにはResendを使用します。確認済みのメールアドレス、通知の種類を示す件名と本文、通知を開くリンク、重複送信を防ぐ識別子を送信します。イベント名、回答内容、個別連絡の本文は送りません。プロフィールの通知設定で種類ごとに停止できます。",
           "FirestoreおよびCloud Functionsは日本（東京）を主要な処理地域として設定しています。Authentication、ログ、バックアップその他のサービスは、日本国外を含むGoogleの設備で処理される場合があります。運営者は、実際の設定、委託契約、保存地域、外国の制度および安全管理措置を定期的に確認し、委託先を適切に監督します。",
         ],
       },

@@ -460,9 +460,13 @@ test.describe("emulator-backed role flows", () => {
     await name.fill(`申込 ${testInfo.retry}`);
     await panel.getByRole("button", {name:"現在の設問を新規保存"}).click();
     await expect(panel.getByRole("status")).toHaveText("テンプレートを保存しました。");
+    await expect(panel.getByRole("listitem")).toContainText("健康上の配慮");
+    await panel.getByRole("button", {name:"現在の設問を新規保存"}).click();
+    await expect(panel.getByRole("alert")).toContainText("同じ名前");
     await panel.getByRole("button", {name:"現在の設問に追加"}).click();
     await expect(page.getByRole("textbox", {name:"申込質問2",exact:true})).toHaveValue("健康上の配慮");
     await expect(page.getByRole("checkbox", {name:/健康・障害等/}).last()).toBeChecked();
+    page.once("dialog", dialog => dialog.accept());
     await panel.getByRole("button", {name:"現在の設問を置き換え"}).click();
     await expect(page.getByRole("textbox", {name:"申込質問2",exact:true})).toHaveCount(0);
 
@@ -477,10 +481,17 @@ test.describe("emulator-backed role flows", () => {
     await polls.getByRole("textbox", {name:"設問",exact:true}).fill("参加可能な日");
     await polls.getByRole("textbox", {name:/^選択肢/}).fill("月曜日\n水曜日");
     await panel.getByText("保存した設問テンプレート", {exact:true}).click();
+    await polls.getByRole("button", {name:"設問を追加",exact:true}).click();
     await name.fill(`日程 ${testInfo.retry}`);
     await panel.getByRole("button", {name:"現在の設問を新規保存"}).click();
     await expect(panel.getByRole("status")).toHaveText("テンプレートを保存しました。");
+    await expect(panel.getByRole("listitem")).toHaveCount(1);
+    await polls.getByRole("button", {name:"この設問を削除"}).last().click();
     await polls.getByRole("textbox", {name:"設問",exact:true}).fill("編集中の設問");
+    page.once("dialog", dialog => dialog.dismiss());
+    await panel.getByRole("button", {name:"現在の設問を置き換え"}).click();
+    await expect(polls.getByRole("textbox", {name:"設問",exact:true})).toHaveValue("編集中の設問");
+    page.once("dialog", dialog => dialog.accept());
     await panel.getByRole("button", {name:"現在の設問を置き換え"}).click();
     await expect(polls.getByRole("textbox", {name:"設問",exact:true})).toHaveValue("参加可能な日");
     await expect(polls.getByRole("textbox", {name:/^選択肢/})).toHaveValue("月曜日\n水曜日");
@@ -491,14 +502,18 @@ test.describe("emulator-backed role flows", () => {
 
   test("#223 #224 displays and updates the saved notification channels", async ({ page }, testInfo) => {
     const address = "verified@example.test";
-    let settings = {available:true,address,confirmed:false,cancelled:false};
+    const reload = Promise.withResolvers<void>();
+    let conflict = false;
+    let settings = {revision:null,available:true,address,confirmed:false,cancelled:false};
     await page.route("**/configureEventEmail", async route => {
       if (route.request().method() !== "POST") return route.continue();
       const request = route.request().postDataJSON().data;
       if (request.action === "save") {
+        if (conflict) return route.fulfill({status:409,json:{error:{status:"ABORTED",message:"conflict"}}});
         expect(request.address).toBe(address);
         settings = {...settings,confirmed:request.confirmed,cancelled:request.cancelled};
       }
+      if (conflict) await reload.promise;
       return route.fulfill({json:{result:settings}});
     });
     await login(page, studentEmail(testInfo.project.name));
@@ -516,6 +531,16 @@ test.describe("emulator-backed role flows", () => {
     await page.getByRole("checkbox", {name:"参加が確定したとき"}).uncheck();
     await save.click();
     await expect(row.getByRole("cell")).toHaveText(["オン","非対応","オフ"]);
+    conflict = true;
+    const confirmed = page.getByRole("checkbox", {name:"参加が確定したとき"});
+    await confirmed.check();
+    await save.click();
+    await page.getByRole("button", {name:"設定を再取得",exact:true}).click();
+    await expect(confirmed).toBeDisabled();
+    await expect(save).toBeDisabled();
+    reload.resolve();
+    await expect(confirmed).toBeEnabled();
+    await expect(confirmed).not.toBeChecked();
     await expectNoHorizontalOverflow(page);
   });
 

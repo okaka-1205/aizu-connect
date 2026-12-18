@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { retainPushEdits } from "../../lib/retainPushEdits";
 import { app } from "../../lib/firebase";
 import { getFirebaseErrorMessage } from "../../lib/appLogic";
 import {
@@ -16,6 +17,7 @@ const configured = import.meta.env.VITE_FIREBASE_WEB_PUSH_VAPID_KEY as
 export function WebPushSettings({ onChannelChange }: {
   onChannelChange: (state: ChannelState<PushSetting>) => void;
 }) {
+  const [delivery, setDelivery] = useState(false);
   const [available, setAvailable] = useState<boolean>();
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [registrationFailed, setRegistrationFailed] = useState(false);
@@ -57,6 +59,7 @@ export function WebPushSettings({ onChannelChange }: {
         if (!supported) return;
         const result = await call({ action: "read", deviceId: device() });
         if (!active) return;
+        setDelivery(result.data.available);
         setRegistered(result.data.registered);
         setBase({...defaults, ...result.data.preferences});
         setPreferences({...defaults, ...result.data.preferences});
@@ -76,11 +79,12 @@ export function WebPushSettings({ onChannelChange }: {
     onChannelChange(available === false ? { state: "非対応" }
       : registrationFailed ? { state: "登録失敗" }
       : !loaded ? { state: error ? "取得できません" : "確認中" }
+      : !delivery ? { state: "配信休止中" }
       : permission === "denied" ? { state: "端末で拒否" }
       : permission !== "granted" ? { state: "端末で未許可" }
       : !registered || needsRefresh ? { state: "端末未登録" }
       : { state: "登録済み", enabled: base });
-  }, [available, base, error, loaded, needsRefresh, onChannelChange, permission, registered, registrationFailed]);
+  }, [available, delivery, base, error, loaded, needsRefresh, onChannelChange, permission, registered, registrationFailed]);
   const register = async () => {
     if (!loaded) return;
     setBusy(true);
@@ -108,12 +112,17 @@ export function WebPushSettings({ onChannelChange }: {
       const id = device() ?? crypto.randomUUID();
       savePushDevice(id);
       const result = await call({ action: "register", deviceId: id, token, preferences });
-      setPreferences({...defaults, ...result.data.preferences});
-      setBase({...defaults, ...result.data.preferences});
+      const saved = {...defaults, ...result.data.preferences};
+      const draft = retainPushEdits(base, preferences, saved);
+      setDelivery(result.data.available);
+      setPreferences(draft);
+      setBase(saved);
       setNeedsRefresh(false);
       setHasPreferences(true);
       setRegistered(true);
-      setStatus("この端末でブラウザー通知を有効にしました。");
+      setStatus((Object.keys(saved) as PushSetting[]).some(key => draft[key] !== saved[key])
+        ? "端末を登録しました。種類の変更は「通知設定を保存」で確定してください。"
+        : "この端末を登録しました。");
     } catch (e) {
       if (!registered || needsRefresh) {
         setRegistrationFailed(true);
@@ -127,7 +136,8 @@ export function WebPushSettings({ onChannelChange }: {
   return (
     <section className="event-tool">
       <h3>ブラウザー通知</h3>
-      {available && !registered && (
+      {loaded && !delivery && <p>ブラウザー通知の配信は休止中です。画面上部の通知でご確認ください。設定は保持されます。</p>}
+      {available && delivery && !registered && (
         <p>参加確定や開催中止などを、このアプリを開いていないときも受け取れます。「この端末でブラウザー通知を受け取る」を押し、ブラウザーで許可してください。後から設定する場合は、画面上部の通知からお知らせを確認できます。</p>
       )}
       {available === undefined ? (
@@ -175,6 +185,7 @@ export function WebPushSettings({ onChannelChange }: {
                 setStatus("");
                 void call({ action: "savePreferences", deviceId: device(), preferences, base })
                   .then(({data}) => {
+                    setDelivery(data.available);
                     setPreferences({...defaults, ...data.preferences});
                     setBase({...defaults, ...data.preferences});
                     setStatus("通知の種類を保存しました。");

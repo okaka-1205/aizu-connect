@@ -1,3 +1,4 @@
+import {randomUUID} from "node:crypto";
 import {FieldValue} from "firebase-admin/firestore";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import {
@@ -27,6 +28,7 @@ export const manageQuestionTemplates = onCall(activeCallableOptions, (req) => {
     if (input.action === "list") {
       const rows = await tx.get(templates);
       return rows.docs.map((doc) => ({
+        revision: doc.get("revision") ?? "legacy",
         id: doc.id, name: doc.get("name"), questions: doc.get("questions"),
       })).sort((a, b) => a.name.localeCompare(b.name, "ja"));
     }
@@ -35,6 +37,9 @@ export const manageQuestionTemplates = onCall(activeCallableOptions, (req) => {
     const current = input.id === undefined ? null : await tx.get(ref);
     if (current && (!current.exists || current.get("kind") !== kind)) {
       throw new HttpsError("not-found", "テンプレートが見つかりません。");
+    }
+    if (current && input.revision !== (current.get("revision") ?? "legacy")) {
+      throw new HttpsError("aborted", "テンプレートが変更されました。");
     }
     if (input.action === "delete" && current) {
       tx.delete(ref);
@@ -63,8 +68,9 @@ export const manageQuestionTemplates = onCall(activeCallableOptions, (req) => {
         "already-exists", "同じ名前のテンプレートがあります。",
       );
     }
-    tx.set(ref, {name, kind, questions,
+    const revision = randomUUID();
+    tx.set(ref, {name, kind, questions, revision,
       updatedAt: FieldValue.serverTimestamp()});
-    return {id: ref.id, name, questions};
+    return {id: ref.id, name, questions, revision};
   });
 });

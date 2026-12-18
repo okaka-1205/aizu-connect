@@ -1,3 +1,4 @@
+import { sourceLabel } from "../../lib/sourceLabel";
 import { PastAttendeePicker } from "./PastAttendeePicker";
 import { OrganizerQuestionTemplates } from "./OrganizerQuestionTemplates";
 import { registrationNumber } from "../organization/organizationDashboardLogic";
@@ -251,6 +252,9 @@ export function EventQuestionnaires({
     if (new Set(options).size !== options.length) return "重複する選択肢があります。";
     return "";
   });
+  const templateRows = questions.filter(q => q.label.trim() || q.options.trim());
+  const incomplete = questions.findIndex((q, i) =>
+    (q.label.trim() || q.options.trim()) && questionErrors[i]);
   const deadlineMillis = deadline ? tokyoTime(deadline).getTime() : NaN;
   const deadlineInvalid = !Number.isFinite(deadlineMillis) || deadlineMillis <= Date.now() ||
     deadlineMillis > Date.now() + 365 * 86400_000;
@@ -472,7 +476,7 @@ export function EventQuestionnaires({
                   .filter((e) => e.id !== eventId)
                   .map((e) => (
                     <option key={e.id} value={e.id}>
-                      {e.title}
+                      {sourceLabel(e, previous)}
                     </option>
                   ))}
               </select>
@@ -500,7 +504,7 @@ export function EventQuestionnaires({
             </button>
           </div>
           {previousTargets && <div className="event-tool-row">
-            <small>参照元「{previousSource?.title}」・有効な対象 {previousTargets.length}人・新規 {
+            <small>参照元「{previousSource && sourceLabel(previousSource, previous)}」・有効な対象 {previousTargets.length}人・新規 {
               previousTargets.filter(id => !targets.split(/\s+/).includes(id)).length
             }人</small>
             <button type="button" disabled={busy} onClick={() => void run(async () => {
@@ -687,8 +691,8 @@ export function EventQuestionnaires({
               </fieldset>
               <OrganizerQuestionTemplates
                 kind="poll"
-                count={questions.filter(question => question.label.trim() || question.options.trim()).length}
-                questions={questions.map(question => ({
+                validation={incomplete < 0 ? undefined : `設問${incomplete+1}：${questionErrors[incomplete]}`}
+                questions={templateRows.map(question => ({
                   ...question,
                   options: question.options.split("\n").map(option => option.trim()).filter(Boolean),
                 }))}

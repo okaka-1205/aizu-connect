@@ -1002,6 +1002,7 @@ try {
     assert.equal(attempts, 1);
     assert.equal((await reminder.ref.get()).get("isRead"), false);
     await push("remove");
+    assert.equal((await push("read")).available, false);
     assert.equal((await push("read")).registered, false);
   });
 
@@ -1301,14 +1302,19 @@ try {
     await assert.rejects(call(a,app,{action:"save",name:"申込",questions:[question]}),
       {code:"already-exists"});
     const renamed = await call(a,app,{
-      action:"save",name:"申込用",id:first.id,questions:[{...question,label:"希望時間"}],
+      action:"save",name:"申込用",id:first.id,revision:first.revision,questions:[{...question,label:"希望時間"}],
     });
     assert.equal(renamed.questions[0].label,"希望時間");
     assert.equal(first.questions[0].label,"参加希望");
     const poll = {label:"候補",kind:"dates",options:["1日","2日"]};
     await call(a,"poll",{action:"save",name:"日程",questions:[poll]});
     assert.deepEqual((await call(a,"poll",{action:"list"}))[0].questions,[poll]);
-    await call(a,app,{action:"delete",id:first.id});
+    for (const action of ["save","delete"]) {
+      await assert.rejects(call(a,app,{action,id:first.id,revision:first.revision,
+        name:"古い内容",questions:[question]}),{code:"aborted"});
+    }
+    assert.equal((await call(a,app,{action:"list"}))[0].revision,renamed.revision);
+    await call(a,app,{action:"delete",id:first.id,revision:renamed.revision});
     assert.deepEqual(await call(a,app,{action:"list"}),[]);
     assert.equal((await call(a,"poll",{action:"list"})).length,1);
   });
@@ -1330,8 +1336,9 @@ try {
       const {deliverEventEmail} = requireFunctions("./lib/callables/emailNotifications.js");
       const context = "https://app.example.test";
       const configure = (data) => invoke("configureEventEmail",uid,data);
-      const opts = (confirmed, cancelled) =>
-        configure({action:"save",address,confirmed,cancelled});
+      const opts = async (confirmed, cancelled) =>
+        configure({action:"save",address,confirmed,cancelled,
+          revision:(await configure({action:"read"})).revision});
       const notice = async (tag, type="application_updated") => {
         const ref = db.doc("notifications/mail-test-" + tag);
         await ref.set({type,targetType:"application",targetId:appId,
@@ -1347,7 +1354,16 @@ try {
       verified = true;
       await opts(true,true);
       await deliverEventEmail(before,context,send);
+      const stale = await configure({action:"read"});
+      await opts(false,false);
+      await assert.rejects(configure({...stale,action:"save",cancelled:false}),{code:"aborted"});
+      await opts(true,false);
       const first = await notice("first");
+      await opts(true,true);
+      delete process.env.EVENT_EMAIL_FROM;
+      await opts(true,false);
+      await assert.rejects(opts(true,true),{code:"failed-precondition"});
+      process.env.EVENT_EMAIL_FROM = "notify@example.test";
       await Promise.all([deliverEventEmail(first,context,send),deliverEventEmail(first,context,send)]);
       assert.equal(sent.length,1);
       assert.equal(sent[0].to, address);
@@ -1378,6 +1394,21 @@ try {
       assert.equal((await cancelled.ref.get()).get("isRead"),false);
       const receipts = await db.collection("eventEmailReceipts").where("uid","==",uid).get();
       assert.deepEqual(receipts.docs.map(doc => doc.get("state")).sort(),["accepted","rejected"]);
+      const limited = await notice("rate-limited","event_cancelled");
+      let retries = 0;
+      const throttle = async () => { retries++; return "rateLimited"; };
+      for(let i=0;i<2;i++) await assert.rejects(deliverEventEmail(limited,context,throttle),/rate limited/);
+      await deliverEventEmail(limited,context,throttle);
+      await deliverEventEmail(limited,context,throttle);
+      assert.equal(retries,3);
+      const unknown = await notice("unknown","event_cancelled");
+      await deliverEventEmail(unknown,context,async () => {throw new Error("timeout");});
+      await deliverEventEmail(unknown,context,send);
+      const revoked = await notice("revoked","event_cancelled");
+      await assert.rejects(deliverEventEmail(revoked,context,throttle),/rate limited/);
+      await opts(false,false);
+      await deliverEventEmail(revoked,context,send);
+      assert.equal(sent.length,1);
     } finally {
       adminAuth.getUser = oldLookup;
       if (oldFrom === undefined) delete process.env.EVENT_EMAIL_FROM;
@@ -1449,6 +1480,13 @@ try {
       const page = (input = {}) => contact(owner, id, "inquiryPage", {
         targetId: student, ...input,
       });
+      assert.equal((await page()).canBlock,true);
+      assert.equal((await contact(student,id,"inquiryPage",{})).canBlock,true);
+      await write("eventStaff/"+id+"/operators/"+deputy, {
+        ownerId: owner, status:"active",role:"communication",
+      });
+      assert.equal((await contact(deputy,id,"inquiryPage",{targetId:student})).canBlock,false);
+      await assert.rejects(contact(deputy,id,"blockInquiry",{targetId:student}),{code:"permission-denied"});
       const questionId = (await page()).replies[0].id;
       const batch = db.batch();
       const createdAt = Timestamp.fromMillis(Date.now() - 1000);

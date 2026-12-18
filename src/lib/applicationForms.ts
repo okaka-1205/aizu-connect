@@ -86,6 +86,15 @@ export const answerLabel = (value?: string | boolean) =>
       : "いいえ"
     : value?.trim() || "未回答";
 
+export function sameQuestions(current: ApplicationQuestion[], next: ApplicationQuestion[]) {
+  return current.length === next.length && current.every((q, index) => {
+    const n = next[index];
+    return !!n && q.label === n.label && q.type === n.type && q.required === n.required &&
+      Boolean(q.containsSensitiveInfo) === Boolean(n.containsSensitiveInfo) &&
+      JSON.stringify(q.options ?? []) === JSON.stringify(n.options ?? []);
+  });
+}
+
 export function answerMatchesQuestion(answer: ApplicationAnswer, question: ApplicationQuestion) {
   if (answer.questionId !== question.id || answer.label !== question.label) return false;
   if (!answer.questionType && question.type === "select") return false;

@@ -12,6 +12,7 @@ export const defaultPushPreferences = {
 };
 type Settings = {
   registered: boolean;
+  available: boolean;
   preferences?: Partial<typeof defaultPushPreferences> | null;
 };
 export const configurePush = (data: Record<string, unknown>) =>

@@ -72,7 +72,7 @@ export function EventContacts({
   const [cursor, setCursor] = useState<InquiryCursor | null>(null);
   const [nextInquiry, setNextInquiry] = useState<InquiryCursor | null>(null);
   const [loadingThreads, setLoadingThreads] = useState(false);
-  type MessagePage = {title:string;startAt:number|null;replies:Reply[];next:string|null;nextNewer:string|null;focus:Reply|null;thread:Thread|null};
+  type MessagePage = {canBlock:boolean;title:string;startAt:number|null;replies:Reply[];next:string|null;nextNewer:string|null;focus:Reply|null;thread:Thread|null};
   const focusReply = useRef<HTMLElement>(null);
   const [context, setContext] = useState<MessagePage>();
   const [older, setOlder] = useState<string | null>(null);
@@ -556,7 +556,9 @@ export function EventContacts({
                   setReplies(rows => [...rows, ...page.replies]);
                   setNewer(page.nextNewer);
                 }, false)}>新しいメッセージを読み込む</button>}
-                {!!replies.length&&<button type="button" disabled={pending} onClick={()=>{
+                {!!replies.length && manager && context?.canBlock === false &&
+                  <p>ブロックは主催者本人だけが行えます。必要に応じて通報するか、主催者に相談してください。</p>}
+                {!!replies.length && context?.canBlock && <button type="button" disabled={pending} onClick={()=>{
                   if(window.confirm(manager && selectedThread?.id === thread ? `${threadLabel(selectedThread)}からの連絡をブロックしますか？` : "相手からの個別連絡をブロックしますか？"))void run(async()=>{
                     await action("blockInquiry",{targetId:thread});
                     setFeedback("個別連絡をブロックしました。");

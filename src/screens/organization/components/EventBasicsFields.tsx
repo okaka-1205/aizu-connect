@@ -1,5 +1,5 @@
 import { OrganizerQuestionTemplates } from "../../shared/OrganizerQuestionTemplates";
-import { questionOptionError } from "../../../lib/applicationForms";
+import { questionOptionError, sameQuestions } from "../../../lib/applicationForms";
 import { ChevronRight, FileText, Plus } from "lucide-react";
 import { Field } from "../../../components/Field";
 import { eventTemplates } from "../../../config/events";
@@ -136,6 +136,7 @@ export function EventBasicsFields({
             kind="application"
             questions={applicationQuestions}
             apply={(saved, mode) => {
+              if (mode === "replace" && sameQuestions(applicationQuestions, saved)) return;
               const copies = saved.map(question => ({ ...question, id: crypto.randomUUID() }));
               setApplicationQuestions(current => mode === "replace" ? copies : [...current, ...copies]);
             }}

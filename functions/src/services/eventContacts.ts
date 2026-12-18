@@ -235,6 +235,7 @@ const inquiry = async (ctx: Context, action: string) => {
         updatedAt: thread.get("updatedAt")?.toMillis() ?? null} : null,
       startAt: (await tx.get(db.doc("events/" + eventId)))
         .get("startAt")?.toMillis() ?? null,
+      canBlock: !manager || uid === owner,
       replies: [...older, ...newer].map(toReply),
       next: olderPage && olderPage.size > olderLimit ? older[0].id : null,
       nextNewer: newerPage && newerPage.size > newerLimit ?
