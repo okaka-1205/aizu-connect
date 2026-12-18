@@ -91,7 +91,8 @@ export function ActivityTab(props: {
       if(!row)return;
       focusedId.current=application.id;
       row.scrollIntoView({block:"center"});
-      (row.querySelector<HTMLInputElement>(".student-check-in input")??row).focus({preventScroll:true});
+      const focusTarget = code ? row.querySelector<HTMLInputElement>(".student-check-in input") : null;
+      (focusTarget ?? row).focus({preventScroll: true});
       onArrivalFocused(application.id);
     });
     return ()=>cancelAnimationFrame(frame);
@@ -300,6 +301,15 @@ export function ActivityTab(props: {
                       <ActivitySurvey application={application} draft={surveyDrafts[application.id]} onChange={draft=>setSurveyDrafts(current=>({...current,[application.id]:draft}))}/>
                     )}
                   </div>
+                  {application.status === "pending" && <small className="application-next-step">
+                    主催者の確認をお待ちください。結果は通知でお知らせします。
+                  </small>}
+                  {application.status === "waitlisted" && <small className="application-next-step">
+                    空きが出たら通知します。申請をやり直す必要はありません。
+                  </small>}
+                  {application.status === "confirmed" && <small className="application-next-step">
+                    開催案内はイベント詳細から確認できます。
+                  </small>}
                   <span className="status-chip">
                     {applicationStatusLabel(application.status)}
                   </span>

@@ -1,5 +1,8 @@
 import { useEffect, useEffectEvent, useState } from "react";
-import { doc, getDocFromServer, onSnapshot } from "firebase/firestore";
+import {
+  collection, doc, getDocFromServer, getDocsFromServer, onSnapshot,
+  query, where, type DocumentReference,
+} from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { parseEntry, clearEntry, checkInWindow } from "../lib/entryLinks";
 import type {
@@ -32,9 +35,44 @@ export function useEntry(
     if (!entry) return;
     let ignore = false;
     let unsubscribe: (() => void) | undefined;
+    const showApplication = (
+      ref: DocumentReference, application: EventApplication, code?: string,
+    ) => {
+      clearEntry();
+      setTarget({ application, code });
+      getActions().setTab("activity");
+      unsubscribe = onSnapshot(
+        ref,
+        (snap) => {
+          if (ignore) return;
+          if (!snap.exists() || snap.data().studentId !== uid) {
+            setTarget(null);
+            return;
+          }
+          setTarget({
+            application: { ...snap.data(), id: snap.id } as EventApplication,
+            code: snap.data().status === "confirmed" ? code : undefined,
+          });
+        },
+        () => {
+          if (!ignore) setTarget(null);
+        },
+      );
+    };
     const resolve = async () => {
       if (entry.kind === "invalid") throw Error();
       if (entry.kind === "join") {
+        const records = await getDocsFromServer(query(
+          collection(db, "eventApplications"),
+          where("studentId", "==", uid),
+          where("eventId", "==", entry.eventId),
+        ));
+        if (ignore) return;
+        const existing = records.docs.find(record => record.id === entry.eventId + "_" + uid) ?? records.docs[0];
+        if (existing) {
+          showApplication(existing.ref, { ...existing.data(), id: existing.id } as EventApplication);
+          return;
+        }
         const snapshot = await getDocFromServer(
           doc(db, "events", entry.eventId),
         );
@@ -92,27 +130,8 @@ export function useEntry(
               "受付時間外です。開始3時間前から終了24時間後までに受付してください。";
         }
       }
-      clearEntry();
-      setTarget({ application, code });
-      getActions().setTab("activity");
+      showApplication(ref, application, code);
       if (notice) getActions().notice(notice, "info");
-      unsubscribe = onSnapshot(
-        ref,
-        (snap) => {
-          if (ignore) return;
-          if (!snap.exists() || snap.data().studentId !== uid) {
-            setTarget(null);
-            return;
-          }
-          setTarget({
-            application: { ...snap.data(), id } as EventApplication,
-            code: snap.data().status === "confirmed" ? code : undefined,
-          });
-        },
-        () => {
-          if (!ignore) setTarget(null);
-        },
-      );
     };
     void resolve().catch(() => {
       if (ignore) return;
