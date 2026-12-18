@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { applicationStatusLabel } from "./applicationStatus";
 import type { AizuEvent, EventApplication } from "../../types/domain";
 import { createPortal } from "react-dom";
+import { useStudentDialogViewport } from "../../hooks/useStudentDialogViewport";
 import { useDialogAccessibility } from "../../hooks/useDialogAccessibility";
 import { getFirebaseErrorMessage } from "../../lib/appLogic";
 import "../../styles/event-tools.css";
@@ -28,12 +29,13 @@ export function QuestionnaireNotification({eventId,selectedId,close}:{
   eventId:string;selectedId?:string;close:()=>void
 }){
   const ref=useDialogAccessibility<HTMLDivElement>(close);
+  const backdrop = useStudentDialogViewport();
   return createPortal(
-    <div className="report-backdrop" onClick={close}>
-      <div ref={ref} className="report-dialog event-tool" role="dialog"
+    <div ref={backdrop} className="report-backdrop student-task-backdrop" onClick={close}>
+      <div ref={ref} className="report-dialog event-tool student-questionnaire-dialog" role="dialog"
         aria-modal="true" aria-label="追加アンケート" tabIndex={-1}
         onClick={event=>event.stopPropagation()}>
-        <div className="event-tool-row">
+        <div className="event-tool-row student-questionnaire-head">
           <h2>追加アンケート</h2>
           <button type="button" onClick={close}>閉じる</button>
         </div>
