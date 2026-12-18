@@ -501,6 +501,78 @@ test.describe("emulator-backed role flows", () => {
     await testInfo.attach("recruitment-metrics",{body:JSON.stringify(metrics,null,2),contentType:"application/json"});
   });
 
+  test("#233 keeps application fields and actions reachable on short mobile screens", async ({page}, testInfo) => {
+    const suffix = projectSuffix(testInfo.project.name);
+    const eventId = `mobile-form-${suffix}-${testInfo.retry}`;
+    const {fields} = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
+    const title = "狭い画面での参加申請";
+    await writeFirestoreDocument(`events/${eventId}`, {
+      ...fields, title: {stringValue: title},
+      startAt: {timestampValue: new Date(Date.now() + 90 * 86_400_000).toISOString()},
+      applicationQuestions: {arrayValue: {values: [{
+        mapValue: {fields: {
+          id: {stringValue: "mobile-reason"}, label: {stringValue: "参加理由"},
+          type: {stringValue: "textarea"}, required: {booleanValue: true},
+        }},
+      }]}},
+    } as Parameters<typeof writeFirestoreDocument>[1]);
+    await page.setViewportSize({width: 320, height: 568});
+    await page.addInitScript(() => {
+      let height = 0;
+      const viewport = new EventTarget();
+      Object.defineProperties(viewport, {
+        height: { get: () => height || window.innerHeight },
+        offsetTop: { get: () => 0 },
+      });
+      Object.defineProperty(window, "visualViewport", { value: viewport });
+      window.addEventListener("resize", () => viewport.dispatchEvent(new Event("resize")));
+      window.addEventListener("test:viewport-change", (event) => {
+        height = (event as CustomEvent<number>).detail;
+        viewport.dispatchEvent(new Event("resize"));
+      });
+    });
+    const simulateKeyboard = (height: number) => page.evaluate(value => {
+      window.dispatchEvent(new CustomEvent("test:viewport-change", {detail: value}));
+    }, height);
+    try {
+      await login(page, studentEmail(testInfo.project.name), password, `/?join=${eventId}`);
+      await page.getByRole("dialog", {name: title})
+        .getByRole("button", {name: "このイベントに参加する"}).click();
+      const dialog = page.getByRole("dialog", {name: "参加申請"});
+      const next = dialog.getByRole("button", {name: "次へ", exact: true});
+      expect((await next.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await next.click();
+      await expect(dialog.getByRole("region", {name: "追加設問"})).toBeFocused();
+      await page.keyboard.press("Tab");
+      const answer = dialog.getByRole("textbox", {name: "参加理由"});
+      await expect(answer).toBeFocused();
+      await page.setViewportSize({width: 667, height: 360});
+      await simulateKeyboard(250);
+      await next.click();
+      await expect(answer).toBeFocused();
+      await expect(dialog.getByRole("alert")).toContainText("未入力の項目");
+      const nextBox = await next.boundingBox();
+      expect(nextBox).not.toBeNull();
+      expect(nextBox!.y + nextBox!.height).toBeLessThanOrEqual(250);
+      await answer.fill("入力を保ったまま確認へ進みます");
+      await simulateKeyboard(0);
+      await page.setViewportSize({width: 412, height: 760});
+      await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      await next.click();
+      await expect(dialog.getByRole("region", {name: "送信前の確認"})).toBeFocused();
+      await expect(dialog.getByText("参加理由：入力を保ったまま確認へ進みます")).toBeVisible();
+      await dialog.getByRole("checkbox", {name: /イベント運営のため提供することに同意します/}).check();
+      await dialog.getByRole("button", {name: "参加申請を送信", exact: true}).click();
+      await expect(dialog).toBeHidden();
+      await expect(page.locator(".application-item").filter({hasText: title})).toBeVisible();
+    } finally {
+      await Promise.all([
+        deleteFirestoreDocument(`events/${eventId}`),
+        deleteFirestoreDocument(`eventApplications/${eventId}_student-e2e-${suffix}`),
+      ]);
+    }
+  });
+
   test("#236 keeps application and notification destinations scoped to the signed-in student", async ({page}, testInfo) => {
     testInfo.setTimeout(60_000);
     const suffix = projectSuffix(testInfo.project.name);
@@ -2165,6 +2237,7 @@ test("student can open the planning dashboard and submit an event plan", async (
   test("confirmed participant can check in during the event window", async ({
     page,
   }, testInfo) => {
+    await page.setViewportSize({ width: 320, height: 568 });
     const suffix = projectSuffix(testInfo.project.name);
     const variant = projectVariant(testInfo.project.name);
     const eventTitle = `E2E 当日受付 ${variant}`;
@@ -2173,7 +2246,17 @@ test("student can open the planning dashboard and submit an event plan", async (
     const applicationItem = page
       .locator(".application-item")
       .filter({ hasText: eventTitle });
-    await expect(applicationItem.getByLabel(`${eventTitle}の受付コード`)).toHaveValue("654321");
+    const input = applicationItem.getByRole("textbox", {name: `${eventTitle}の受付コード`});
+    const submit = applicationItem.getByRole("button", {name: "受付する"});
+    await expect(input).toHaveValue("654321");
+    await input.fill("123");
+    await submit.click();
+    await expect(applicationItem.getByRole("alert")).toContainText("6桁");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+    expect((await submit.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await input.fill("６５４３２１");
+    await expect(input).toHaveValue("654321");
     expect(new URL(page.url()).searchParams.has("checkInCode")).toBe(false);
     await applicationItem.getByRole("button", { name: "受付する" }).click();
 
@@ -2702,6 +2785,7 @@ test("student can open the planning dashboard and submit an event plan", async (
   });
 
   test("#238 preserves a second questionnaire draft while the first answer is saving", async ({page}, testInfo) => {
+    await page.setViewportSize({width: 320, height: 568});
     const suffix = projectSuffix(testInfo.project.name);
     const eventId = `event-e2e-open-${suffix}`;
     const notificationId = `poll-answer-scope-${suffix}-${testInfo.retry}`;
@@ -2741,8 +2825,13 @@ test("student can open the planning dashboard and submit an event plan", async (
       const dialog = page.getByRole("dialog", {name: "追加アンケート"});
       const answers = dialog.getByRole("textbox", {name: "連絡事項"});
       const picker = dialog.getByRole("combobox", {name: "追加アンケート"});
+      const save = dialog.getByRole("button", {name: "回答を保存"});
+      await save.click();
+      await expect(dialog.getByRole("alert")).toContainText("設問1");
+      await expect(answers).toBeFocused();
+      expect((await save.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
       await answers.fill("最初の回答");
-      await dialog.getByRole("button", {name: "回答を保存"}).click();
+      await save.click();
       await started.promise;
       await picker.selectOption("second");
       await expect(answers).toHaveValue("");
