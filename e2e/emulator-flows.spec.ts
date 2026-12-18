@@ -2594,6 +2594,8 @@ test("student can open the planning dashboard and submit an event plan", async (
     await expect(form.getByLabel("タイトル")).toBeDisabled();
     await expect(form.getByLabel("設問", {exact:true})).toBeDisabled();
     await expect.poll(() => saved?.title).toBe("回答の確認");
+    await expect(targets).toBeEnabled();
+    await targets.fill("draft-id\nnew-during-delivery");
     initialDelivery.resolve();
     await expect(tools.getByRole("alert")).toContainText("回答の確認");
     await expect(form.getByLabel("タイトル")).toHaveValue("回答の確認");
@@ -2605,7 +2607,7 @@ test("student can open the planning dashboard and submit an event plan", async (
     await expect(tools.getByText(new RegExp(escapeRegExp(eventTitle)+" .*開催"))).toBeVisible();
     await tools.getByRole("button",{name:"未回答者に再通知"}).click();
     await expect(tools.getByText(/1人に再通知しました/)).toBeVisible();
-    await expect(targets).toHaveValue("draft-id");
+    await expect(targets).toHaveValue("draft-id\nnew-during-delivery");
     const polls = tools.getByLabel("追加アンケート",{exact:true});
     await polls.selectOption("");
     await expect(polls.locator("option").filter({hasText:"回答の確認"})).toHaveCount(1);
@@ -2693,9 +2695,70 @@ test("student can open the planning dashboard and submit an event plan", async (
     await tools.getByRole("button", {name:"予約を解除"}).click();
     await expect(time).toBeDisabled();
     cancelReminder.resolve();
-    await expect(tools.getByRole("alert")).toBeVisible();
+    await expect(tools.getByRole("region", { name: "アンケートの集計とリマインド" })
+      .getByRole("alert")).toBeVisible();
     await expect(time).toHaveValue(nextDate);
     await expect(tools.getByText(/予約中/)).toBeVisible();
+  });
+
+  test("#238 preserves a second questionnaire draft while the first answer is saving", async ({page}, testInfo) => {
+    const suffix = projectSuffix(testInfo.project.name);
+    const eventId = `event-e2e-open-${suffix}`;
+    const notificationId = `poll-answer-scope-${suffix}-${testInfo.retry}`;
+    const deadline = Date.now() + 86_400_000;
+    const polls = ["first", "second"].map(id => ({
+      id, title: "確認 " + id, eventTitle: "回答の切替", deadline, audience: "confirmed",
+      questions: [{kind: "text", label: "連絡事項", options: []}],
+    }));
+    const saved = new Map<string, string[]>();
+    const saving = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    await page.route("**/eventQuestionnaires", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const data = route.request().postDataJSON().data;
+      if (data.eventId !== eventId) return route.continue();
+      const result = (value: unknown) => route.fulfill({json: {result: value}});
+      switch (data.action) {
+        case "pollPage": return result({polls, next: null});
+        case "pollGet": return result(polls.find(poll => poll.id === data.pollId));
+        case "pollAnswer": return result({answers: saved.get(data.pollId) ?? null});
+        case "pollRespond": {
+          started.resolve();
+          await saving.promise;
+          saved.set(data.pollId, data.answers);
+          return result({ok: true});
+        }
+        default: return route.continue();
+      }
+    });
+    await writeFirestoreDocument(`notifications/${notificationId}`, {
+      recipientId: {stringValue: `student-e2e-${suffix}`}, targetId: {stringValue: eventId},
+      targetType: {stringValue: "event_poll"}, noticeId: {stringValue: "first"},
+      title: {stringValue: "追加アンケート"}, createdAt: {timestampValue: new Date().toISOString()},
+    });
+    try {
+      await login(page, studentEmail(testInfo.project.name), password, `/?push=${notificationId}`);
+      const dialog = page.getByRole("dialog", {name: "追加アンケート"});
+      const answers = dialog.getByRole("textbox", {name: "連絡事項"});
+      const picker = dialog.getByRole("combobox", {name: "追加アンケート"});
+      await answers.fill("最初の回答");
+      await dialog.getByRole("button", {name: "回答を保存"}).click();
+      await started.promise;
+      await picker.selectOption("second");
+      await expect(answers).toHaveValue("");
+      await expect(answers).toBeEnabled();
+      await answers.fill("次の回答の下書き");
+      saving.resolve();
+      await expect.poll(() => saved.get("first")).toEqual(["最初の回答"]);
+      await expect(answers).toHaveValue("次の回答の下書き");
+      await picker.selectOption("first");
+      await expect(answers).toHaveValue("最初の回答");
+      await picker.selectOption("second");
+      await expect(answers).toHaveValue("次の回答の下書き");
+    } finally {
+      saving.resolve();
+      await deleteFirestoreDocument(`notifications/${notificationId}`);
+    }
   });
 
   test("#212 suspends organizer poll reads while hidden and avoids overlapping refreshes", async ({page}, testInfo) => {
