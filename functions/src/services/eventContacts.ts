@@ -6,6 +6,9 @@ import {parseChatAttachment} from "../lib/chatAttachmentValidation";
 import {db} from "../lib/firebaseAdmin";
 import {hasStaffRole} from "./eventStaff";
 import {readLiveEvent} from "./resourceLifecycle";
+import {
+  deliveryHistory, deliveryRecord, deliveryStart,
+} from "./deliveryHistory";
 
 type Tx = FirebaseFirestore.Transaction;
 type Data = FirebaseFirestore.DocumentData;
@@ -469,12 +472,21 @@ const queueDelivery = (
   ref: FirebaseFirestore.DocumentReference,
   roster: Person[],
   reminder: boolean,
+  audience: Audience,
+  requiresAck: boolean,
 ) => {
   const round = reminder ? dayKey() : "initial";
+  const kind = reminder ? "noticeReminder" : "notice";
+  const history = deliveryRecord(ctx.eventId, kind, ref.id, round);
+  ctx.tx.create(history, {
+    ...deliveryStart(kind, ref.id, audience, roster.length),
+    remainingJobs: Math.ceil(roster.length / 100), requiresAck,
+  });
   for (let i = 0; i < roster.length; i += 100) {
     const job = ref.collection("noticeDeliveries").doc(`${round}_${i}`);
     ctx.tx.create(job, {
       recipients: roster.slice(i, i + 100).map((p) => p.uid),
+      historyId: history.id,
       reminder,
       createdAt: now(),
     });
@@ -548,7 +560,7 @@ const publish = async (ctx: Context) => {
       bytes: file.bytes,
     });
   }
-  queueDelivery(ctx, ref, targets, false);
+  queueDelivery(ctx, ref, targets, false, audience, requiresAck);
   return {noticeId: ref.id, count: targets.length};
 };
 
@@ -582,7 +594,7 @@ const updateNotice = async (ctx: Context, action: string) => {
   );
   if (targets.length) {
     tx.update(post.ref, {remindedDay: dayKey()});
-    queueDelivery(ctx, post.ref, targets, true);
+    queueDelivery(ctx, post.ref, targets, true, post.get("audience"), true);
   }
   return {count: targets.length};
 };
@@ -687,6 +699,8 @@ export const dispatchNotice = async (
   const job = (await ref.get()).data();
   if (!job || !Array.isArray(job.recipients)) return;
   const reminder = job.reminder === true;
+  const history = typeof job.historyId === "string" ?
+    deliveryHistory(eventId).doc(job.historyId) : null;
   const deliver = async (recipientId: string) =>
     db.runTransaction(async (tx) => {
       const id = hash(eventId, noticeId, jobId, recipientId);
@@ -701,6 +715,7 @@ export const dispatchNotice = async (
       );
       if (!post) return;
       const important = post.get("important") === true;
+      if (history) tx.update(history, {sent: FieldValue.increment(1)});
       tx.create(target, {
         recipientId,
         type: important ? "important_notice" : "event_notice",
@@ -716,8 +731,29 @@ export const dispatchNotice = async (
         createdAt: now(),
       });
     });
-  for (let i = 0; i < job.recipients.length; i += 10) {
-    await Promise.all(job.recipients.slice(i, i + 10).map(deliver));
+  try {
+    for (let i = 0; i < job.recipients.length; i += 10) {
+      await Promise.all(job.recipients.slice(i, i + 10).map(deliver));
+    }
+  } catch (error) {
+    if (history) {
+      await db.runTransaction(async (tx) => {
+        if ((await tx.get(ref)).exists) {
+          tx.update(history, {state: "retrying"});
+        }
+      });
+    }
+    throw error;
   }
-  await ref.delete();
+  await db.runTransaction(async (tx) => {
+    if (!(await tx.get(ref)).exists) return;
+    if (history) {
+      const row = await tx.get(history);
+      const remainingJobs = Math.max(0, (row.get("remainingJobs") ?? 1) - 1);
+      tx.update(history, {
+        remainingJobs, ...(remainingJobs === 0 && {state: "complete"}),
+      });
+    }
+    tx.delete(ref);
+  });
 };

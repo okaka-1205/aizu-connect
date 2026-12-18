@@ -10,6 +10,7 @@ import {
 import {requiredDocumentId} from "../lib/callableValidation";
 import {db} from "../lib/firebaseAdmin";
 import {readLiveEvent} from "../services/resourceLifecycle";
+import {deliveryRecord, deliveryStart} from "../services/deliveryHistory";
 
 const countsAsApplicant = [
   "pending",
@@ -478,6 +479,8 @@ async function manageRecruitment(
   const old = delivery.length ?
     await tx.getAll(...delivery.map((d) => d.ref)) :
     [];
+  const history = deliveryRecord(eventId, "recruitment", eventId, day);
+  const original = delivery.length ? await tx.get(history) : null;
   let sent = 0;
   delivery.forEach((item, i) => {
     if (old[i]?.exists) return;
@@ -493,6 +496,17 @@ async function manageRecruitment(
       createdAt: stamp(),
     });
   });
+  if (sent > 0) {
+    if (original?.exists) {
+      tx.update(history, {sent: FieldValue.increment(sent),
+        planned: FieldValue.increment(sent)});
+    } else {
+      tx.create(history, {
+        ...deliveryStart("recruitment", eventId, "unanswered", sent),
+        sent, state: "complete",
+      });
+    }
+  }
   return {sent};
 }
 
@@ -686,6 +700,9 @@ async function managePoll(
       pendingDelivery: targets.map((a) => notificationId(eventId, id, a.uid)),
       initialCount: targets.length, initialSent: 0,
     });
+    tx.create(deliveryRecord(eventId, "poll", id, "initial"), {
+      ...deliveryStart("poll", id, audience, targets.length), title,
+    });
     return delivery(targets);
   }
   const poll = current.data();
@@ -839,6 +856,21 @@ const processPollReminder = async (
       }
       if (poll.get("deadline").toMillis() <=
           Math.max(now.toMillis(), Date.now())) {
+        const history = deliveryRecord(
+          eventId, "pollReminder", pollId, "auto:" + reservation,
+        );
+        const previous = await tx.get(history);
+        const sent = queued.get("sent") ?? 0;
+        if (previous.exists) {
+          tx.update(history, {state: "expired"});
+        } else {
+          tx.create(history, {
+            ...deliveryStart(
+              "pollReminder", pollId, poll.get("audience"), sent,
+            ),
+            title: poll.get("title") ?? null, state: "expired", sent,
+          });
+        }
         tx.update(ref, {
           reminderAt: FieldValue.delete(),
           reminderResult: "expired",
@@ -853,7 +885,9 @@ const processPollReminder = async (
         });
         return null;
       }
-      const recipients = (await roster(tx, eventId)).map((app) => app.uid);
+      const recipients = (await roster(tx, eventId))
+        .filter((app) => canReadPoll(poll.get("audience"), app.status))
+        .map((app) => app.uid);
       tx.update(job.ref, {
         scheduledAt: nextAttempt, plannedAt: poll.get("reminderAt"),
       });
@@ -915,13 +949,73 @@ export const sendPollReminders = onSchedule(
 
 // A failed call can resume the same poll. Each batch re-reads current
 // eligibility, responses and deterministic notification IDs before writing.
-const deliverPoll = async ({
-  eventId, pollId, ownerId, day, recipients, plannedAt, reservation,
-}: {
+type PollDelivery = {
   eventId: string; pollId: string; ownerId: string;
   day: string; recipients: string[];
   plannedAt?: Timestamp; reservation?: string;
-}) => {
+};
+
+const deliverPoll = async (delivery: PollDelivery) => {
+  const {eventId, pollId, ownerId, day, recipients, plannedAt, reservation} =
+    delivery;
+  const kind = day ? "pollReminder" : "poll";
+  const history = deliveryRecord(
+    eventId, kind, pollId, plannedAt ? "auto:" + reservation : day || "initial",
+  );
+  const poll = db.doc(`events/${eventId}/polls/${pollId}`);
+  const open = await db.runTransaction(async (tx) => {
+    await activeCreator(tx, ownerId);
+    const event = await readLiveEvent(tx, eventId, "published");
+    if (event?.get("createdBy") !== ownerId) return false;
+    const [current, previous] = await tx.getAll(poll, history);
+    if (!current.exists || current.get("deadline").toMillis() <= Date.now()) {
+      return false;
+    }
+    if (plannedAt) {
+      const job = await tx.get(reminderJob(eventId, pollId));
+      if (job.get("reservation") !== reservation ||
+        !current.get("reminderAt")?.isEqual(plannedAt)) return false;
+    }
+    if (previous.exists && previous.get("state") !== "complete") {
+      tx.update(history, {state: "running"});
+    } else if (!previous.exists) {
+      tx.create(history, {
+        ...deliveryStart(kind, pollId, current.get("audience"),
+          day ? recipients.length : current.get("initialCount") ??
+            recipients.length),
+        sent: day ? 0 : current.get("initialSent") ?? 0,
+        title: current.get("title"),
+      });
+    }
+    return true;
+  });
+  if (!open) return 0;
+  let sent: number;
+  try {
+    sent = await deliverPollBatches(delivery, history);
+  } catch (error) {
+    await db.runTransaction(async (tx) => {
+      const current = await tx.get(history);
+      if (current.exists && current.get("state") === "running") {
+        tx.update(history, {state: "retrying"});
+      }
+    });
+    throw error;
+  }
+  await db.runTransaction(async (tx) => {
+    const [current, row] = await tx.getAll(poll, history);
+    if (!row.exists) return;
+    const deadline = current.get("deadline")?.toMillis() ?? 0;
+    tx.update(history, {
+      state: deadline <= Date.now() ? "expired" : "complete",
+    });
+  });
+  return sent;
+};
+
+const deliverPollBatches = async ({
+  eventId, pollId, ownerId, day, recipients, plannedAt, reservation,
+}: PollDelivery, history: FirebaseFirestore.DocumentReference) => {
   const poll = db.doc(`events/${eventId}/polls/${pollId}`);
   let sent = 0;
   for (let offset = 0; offset < recipients.length; offset += 150) {
@@ -930,7 +1024,7 @@ const deliverPoll = async ({
       await activeCreator(tx, ownerId);
       const event = await readLiveEvent(tx, eventId, "published");
       if (event?.get("createdBy") !== ownerId) return deny();
-      const current = await tx.get(poll);
+      const [current, row] = await tx.getAll(poll, history);
       if (!current.exists || current.get("deadline").toMillis() <= Date.now()) {
         return 0;
       }
@@ -978,8 +1072,14 @@ const deliverPoll = async ({
           sent: FieldValue.increment(count),
         });
       }
-      if (!day && count && current.get("initialCount") != null) {
-        tx.update(poll, {initialSent: FieldValue.increment(count)});
+      if (count) {
+        tx.update(history, {
+          sent: FieldValue.increment(count),
+          planned: Math.max(row.get("planned"), row.get("sent") + count),
+        });
+        if (!day && current.get("initialCount") != null) {
+          tx.update(poll, {initialSent: FieldValue.increment(count)});
+        }
       }
       return count;
     });

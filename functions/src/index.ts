@@ -1021,4 +1021,5 @@ export {
   updateEventParticipants,
 } from "./callables/eventStaff";
 
+export {listEventDeliveryHistory} from "./callables/eventDeliveryHistory";
 export {manageQuestionTemplates} from "./callables/questionTemplates";
