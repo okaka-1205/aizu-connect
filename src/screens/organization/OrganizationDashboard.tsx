@@ -3,7 +3,6 @@ import {
   collection,
   doc,
   getCountFromServer,
-  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -20,8 +19,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Flag,
-  Link as LinkIcon,
-  Loader2,
   Plus,
   Search,
   Settings,
@@ -30,8 +27,7 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckInQrCode } from "../../components/CheckInQrCode";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { ImageCropDialog } from "../../components/ImageCropDialog";
 import { NoticeBanner } from "../../components/ui/AppPrimitives";
@@ -48,7 +44,6 @@ import {
   timestampMillis,
 } from "../../lib/eventUtils";
 import { db, functions } from "../../lib/firebase";
-import { uploadImage } from "../../lib/storage";
 import {
   loadChatPreferencesForRooms,
   sendChatAttachment,
@@ -58,7 +53,6 @@ import {
 import {
   deleteChatMessage,
   editChatMessage,
-  saveEventReport,
 } from "../../repositories/engagementRepository";
 import type {
   AccountDeletionRequest,
@@ -83,6 +77,9 @@ import {
   RoleShell,
 } from "../shared/RoleScreenPrimitives";
 import { applicationStatusLabel } from "../shared/applicationStatus";
+import { EventReportEditor } from "./components/EventReportEditor";
+import { useEventReportEditor } from "./hooks/useEventReportEditor";
+import { OrganizerCheckIn } from "./components/OrganizerCheckIn";
 import { EventSurveyResults } from "./components/EventSurveyResults";
 import { RecruitmentLink } from "./components/RecruitmentLink";
 import { OrganizationEventForm } from "./components/OrganizationEventForm";
@@ -90,13 +87,12 @@ import { ParticipantReport } from "./components/ParticipantReport";
 import { OrganizationNavigation } from "./components/OrganizationNavigation";
 import { StaffManager, StaffAssignments } from "./components/EventStaff";
 import { EventSeries } from "./components/EventSeries";
-import { usePendingApplications, useEventApplicants, useOrganizerEventCounts } from "./hooks/useApplicantData";
+import { usePendingApplications, useEventApplicants } from "./hooks/useApplicantData";
+import { MANAGED_EVENTS_PER_PAGE, useManagedEventList } from "./hooks/useManagedEventList";
+import { useManagedParticipants } from "./hooks/useManagedParticipants";
 import { useOrganizationEventEditor } from "./hooks/useOrganizationEventEditor";
 import {
   countUnreadChats,
-  filterOrganizationApplications,
-  filterOrganizationEvents,
-  summarizeApplicants,
 } from "./organizationDashboardLogic";
 
 type OrganizationView =
@@ -111,7 +107,6 @@ const organizationViews: OrganizationView[] = [
   "settings",
 ];
 
-const MANAGED_EVENTS_PER_PAGE = 10;
 
 export function OrganizationDashboard({
   appUser,
@@ -137,6 +132,11 @@ export function OrganizationDashboard({
       : "home";
   });
   const [events, setEvents] = useState<AizuEvent[]>([]);
+  const { eventSearch, setEventSearch, eventStatusFilter, setEventStatusFilter, eventSort,
+    setEventSort, eventListRef, visibleEvents, eventPageCount, eventPage, eventPageStart, resetEventPage,
+    pagedEvents, eventCounts, changeEventPage, returnToEventList,
+    rememberEventListPosition, clearEventListPosition,
+  } = useManagedEventList(appUser.uid, events, activeView === "events");
   const [eventQueryLimit, setEventQueryLimit] = useState(50);
   const [hasMoreManagedEvents, setHasMoreManagedEvents] = useState(false);
   const [managementSection, setManagementSection] = useState("participants");
@@ -194,55 +194,9 @@ export function OrganizationDashboard({
       .catch(() => setNotice("問い合わせ通知を既読にできませんでした。", "error"));
   const [notificationQueryLimit, setNotificationQueryLimit] = useState(50);
   const [hasMoreNotifications, setHasMoreNotifications] = useState(false);
-  const [eventSearch, setEventSearch] = useState("");
-  const [eventStatusFilter, setEventStatusFilter] = useState<
-    "all" | AizuEvent["status"]
-  >("all");
-  const [eventSort, setEventSort] = useState<"date" | "newest">("date");
-  const [eventPageState, setEventPageState] = useState({
-    criteria: "",
-    page: 1,
-  });
-  const eventListPosition = useRef<{ y: number; focusId: string } | undefined>(undefined);
-  const [returnToEventList, setReturnToEventList] = useState(false);
-  const eventListRef = useRef<HTMLDivElement>(null);
-  const [applicantSearch, setApplicantSearch] = useState("");
-  const [applicantStatusFilter, setApplicantStatusFilter] = useState<
-    "all" | EventApplication["status"]
-  >("all");
-  const [participantQueryLimit, setParticipantQueryLimit] = useState(50);
-  const [selectedApplicantIds, setSelectedApplicantIds] = useState<string[]>(
-    [],
-  );
-  const [bulkTarget,setBulkTarget]=useState<{eventId:string;title:string;ids:string[];scope:string}|null>(null);
-  const [bulkBusy,setBulkBusy]=useState(false);
   const [eventCancellationTarget, setEventCancellationTarget] =
     useState<AizuEvent | null>(null);
-  const [checkIn, setCheckIn] = useState<{eventId: string; code?: string; error?: boolean}>();
-  const [checkInAttempt, retryCheckIn] = useState(0);
-  const currentCheckIn = checkIn?.eventId === selectedEventId ? checkIn : undefined;
-  const checkInCode = currentCheckIn?.code ?? "";
-  const [reportDrafts, setReportDrafts] = useState<Record<string, {
-    summary: string; files: File[]; confirmed: boolean;
-  }>>({});
-  const reportDraft = reportDrafts[selectedEventId ?? ""];
-  const {summary: eventReportSummary = "", files: eventReportFiles = [],
-    confirmed: eventReportRightsConfirmed = false} = reportDraft ?? {};
-  const [savingReportId, setSavingReportId] = useState<string>();
-  const isSavingEventReport = savingReportId === selectedEventId;
-  const updateReport = (edit: Partial<NonNullable<typeof reportDraft>>) => {
-    if (!selectedEventId) return;
-    setReportDrafts(drafts => ({
-      ...drafts,
-      [selectedEventId]: {summary: "", files: [], ...drafts[selectedEventId],
-        confirmed: false, ...edit},
-    }));
-  };
-  const [pendingApplicationUpdate, setPendingApplicationUpdate] = useState<{
-    application: EventApplication;
-    status: "rejected" | "absent";
-  } | null>(null);
-
+  const report = useEventReportEditor(appUser.uid, selectedEventId, setNotice);
   const organizationName = appUser.organizationName || appUser.displayName;
   const selectedEvent = events.find((event) => event.id === selectedEventId);
   const [answersQueueOpen, setAnswersQueueOpen] = useState(false);
@@ -347,78 +301,14 @@ export function OrganizationDashboard({
     selectedEvent.status === "published" &&
     isAttendanceWindowOpen(timestampMillis(selectedEvent.startAt), managementTime),
   );
-  const visibleEvents = useMemo(
-    () =>
-      filterOrganizationEvents(
-        events,
-        eventSearch,
-        eventStatusFilter,
-        eventSort,
-      ),
-    [eventSearch, eventSort, eventStatusFilter, events],
-  );
-  const eventPageCriteria = JSON.stringify([
-    eventSearch,
-    eventStatusFilter,
-    eventSort,
-  ]);
-  const eventPageCount = Math.max(
-    1,
-    Math.ceil(visibleEvents.length / MANAGED_EVENTS_PER_PAGE),
-  );
-  const eventPage =
-    eventPageState.criteria === eventPageCriteria
-      ? Math.min(eventPageState.page, eventPageCount)
-      : 1;
-  const eventPageStart = (eventPage - 1) * MANAGED_EVENTS_PER_PAGE;
-  const pagedEvents = visibleEvents.slice(
-    eventPageStart,
-    eventPageStart + MANAGED_EVENTS_PER_PAGE,
-  );
-  const eventCounts = useOrganizerEventCounts(
-    appUser.uid, activeView === "events" ? pagedEvents.map(event => event.id) : [],
-  );
-  useEffect(() => {
-    if (activeView !== "events" || !eventListPosition.current) return;
-    const { y, focusId } = eventListPosition.current;
-    const request = window.requestAnimationFrame(() => {
-      document.getElementById(focusId)?.focus({preventScroll: true});
-      window.scrollTo({top: y, behavior: "instant"});
-      eventListPosition.current = undefined;
-      setReturnToEventList(false);
-    });
-    return () => window.cancelAnimationFrame(request);
-  }, [activeView]);
-  const changeEventPage = (page: number) => {
-    setEventPageState({ criteria: eventPageCriteria, page });
-    window.requestAnimationFrame(() => {
-      eventListRef.current?.focus({ preventScroll: true });
-      eventListRef.current?.scrollIntoView({
-        block: "start",
-        behavior: preferredScrollBehavior(),
-      });
-    });
-  };
-  const filteredApplications = useMemo(
-    () =>
-      filterOrganizationApplications(
-        applications,
-        applicantSearch,
-        applicantStatusFilter,
-      ),
-    [applicantSearch, applicantStatusFilter, applications],
-  );
-  const visibleApplications = filteredApplications.slice(0, participantQueryLimit);
-  const pendingIds=filteredApplications.filter(row=>row.status==="pending").map(row=>row.id);
-  const hasMoreParticipants = filteredApplications.length > participantQueryLimit;
-  const applicantFilterLabel = [
-    applicantSearch.trim() ? `検索「${applicantSearch.trim()}」` : "検索条件なし",
-    applicantStatusFilter === "all" ? "すべての状態" : applicationStatusLabel(applicantStatusFilter),
-  ].join("・");
-  const applicantMetrics = useMemo(
-    () => summarizeApplicants(applications),
-    [applications],
-  );
+  const {
+    applicantSearch, setApplicantSearch, applicantStatusFilter, setApplicantStatusFilter,
+    setParticipantQueryLimit, selectedApplicantIds, setSelectedApplicantIds, bulkTarget,
+    setBulkTarget, bulkBusy, pendingApplicationUpdate, setPendingApplicationUpdate,
+    visibleApplications, filteredApplications, pendingIds, hasMoreParticipants,
+    applicantFilterLabel, applicantMetrics, updateApplicationStatus,
+    bulkUpdateApplications, saveOrganizerNote,
+  } = useManagedParticipants(selectedEventId, applications, attendanceWindowOpen, setNotice);
   const unreadChatCounts = useMemo(
     () => countUnreadChats(notifications),
     [notifications],
@@ -429,10 +319,7 @@ export function OrganizationDashboard({
   );
 
   const showOrganizationView = (view: OrganizationView) => {
-    if (view === "home") {
-      eventListPosition.current = undefined;
-      setReturnToEventList(false);
-    }
+    if (view === "home") clearEventListPosition();
     setActiveView(view);
     const url = new URL(window.location.href);
     if (view === "home") url.searchParams.delete("orgView");
@@ -587,11 +474,6 @@ export function OrganizationDashboard({
     };
   }, [appUser.uid, inquiryLimit, inquiryOpen, setNotice]);
 
-  useEffect(() => {
-    setParticipantQueryLimit(50);
-    setSelectedApplicantIds([]);
-  }, [applicantSearch, applicantStatusFilter, selectedEventId]);
-
   useEffect(
     () =>
       subscribeChatRoomsForUser(
@@ -618,24 +500,6 @@ export function OrganizationDashboard({
         setNotice("チャット通知設定を取得できませんでした。", "error"),
       );
   }, [appUser.uid, chatRoomIdsKey, setNotice]);
-
-  useEffect(() => {
-    setSelectedApplicantIds([]);
-  }, [selectedEventId]);
-
-  useEffect(() => {
-    if (!selectedEventId) return;
-    let active = true;
-    setCheckIn(undefined);
-    void getDoc(doc(db, "eventCheckIns", selectedEventId))
-      .then(snapshot => {
-        if (active) setCheckIn({eventId: selectedEventId, code: String(snapshot.data()?.code ?? "")});
-      })
-      .catch(() => {
-        if (active) setCheckIn({eventId: selectedEventId, error: true});
-      });
-    return () => {active = false;};
-  }, [selectedEventId, checkInAttempt]);
 
   const sendOrganizationMessage = async () => {
     if (!appUser) return;
@@ -733,72 +597,6 @@ export function OrganizationDashboard({
     setNotice("全体チャットのお知らせを更新しました。", "success");
   };
 
-  const updateApplicationStatus = async (
-    application: EventApplication,
-    status: EventApplication["status"],
-  ) => {
-    if (
-      (status === "attended" || status === "absent") &&
-      !attendanceWindowOpen
-    ) {
-      setNotice("出欠の確定は開催3時間前から行えます。", "error");
-      return;
-    }
-    try {
-      const result=await httpsCallable<object,{updated:number}>(functions,"updateEventParticipants")({
-        eventId:application.eventId, ids:[application.id],status,
-      });
-      setNotice(result.data.updated?"参加者の状態を更新しました。":"参加者の状態が変わっています。再確認してください。",
-        result.data.updated?"success":"info");
-    } catch (error) {
-      setNotice(getFirebaseErrorMessage(error), "error");
-    }
-  };
-
-  const bulkUpdateApplications = async (
-    targetStatus: "confirmed" | "attended",
-    selection=selectedApplicantIds,
-    eventId=selectedEventId,
-  ) => {
-    if(!eventId||!selection.length||bulkBusy)return;
-    if (targetStatus === "attended" && !attendanceWindowOpen) {
-      setNotice("出席の確定は開催3時間前から行えます。", "error");
-      return;
-    }
-    const update=httpsCallable<{eventId:string;ids:string[];status:string},{updated:number;skipped:number}>(functions,"updateEventParticipants");
-    let updated=0,skipped=0,failed=0;
-    setBulkBusy(true);
-    try {
-      for(let offset=0;offset<selection.length;offset+=75){
-        const ids=selection.slice(offset,offset+75);
-        try{
-          const {data}=await update({eventId,ids,status:targetStatus});
-          updated+=data.updated;
-          skipped+=data.skipped;
-        }catch{failed+=ids.length;}
-      }
-      setSelectedApplicantIds([]);
-      setNotice(
-        (targetStatus==="confirmed"?`${updated}名を参加確定にしました。`:`${updated}名を出席として記録しました。`)+
-          ` 対象外 ${skipped}件・失敗 ${failed}件。`,
-        failed?"error":"success",
-      );
-    }finally{setBulkBusy(false);}
-  };
-
-  const saveOrganizerNote = async (
-    application: EventApplication,
-    organizerNote: string,
-  ) => {
-    await updateDoc(doc(db, "eventApplications", application.id), {
-      organizerNote: organizerNote.trim().slice(0, 500),
-    });
-    setNotice(
-      `${application.studentName}さんの運営メモを保存しました。`,
-      "success",
-    );
-  };
-
   const cancelManagedEvent = async (event: AizuEvent, reason: string) => {
     await updateDoc(doc(db, "events", event.id), {
       status: "cancelled",
@@ -814,52 +612,6 @@ export function OrganizationDashboard({
     );
   };
 
-  const publishEventReport = async () => {
-    if (
-      !selectedEvent ||
-      savingReportId ||
-      !eventReportSummary.trim() ||
-      !eventReportRightsConfirmed
-    )
-      return;
-    setSavingReportId(selectedEvent.id);
-    try {
-      const imageUrls = await Promise.all(
-        eventReportFiles
-          .slice(0, 4)
-          .map((file, index) =>
-            uploadImage(
-              file,
-              `event-reports/${appUser.uid}/${selectedEvent.id}/${Date.now()}-${index}`,
-            ),
-          ),
-      );
-      await saveEventReport({
-        eventId: selectedEvent.id,
-        organizationId: appUser.uid,
-        title: `${selectedEvent.title} 活動報告`,
-        summary: eventReportSummary.trim().slice(0, 2000),
-        imageUrls,
-        participantCount: applications.filter(
-          (application) => application.status === "attended",
-        ).length,
-        status: "published",
-        rightsConfirmed: true,
-      });
-      setReportDrafts(drafts => {
-        if (drafts[selectedEvent.id] !== reportDraft) return drafts;
-        const next = {...drafts};
-        delete next[selectedEvent.id];
-        return next;
-      });
-      setNotice("活動報告を公開しました。", "success");
-    } catch (error) {
-      setNotice(getFirebaseErrorMessage(error), "error");
-    } finally {
-      setSavingReportId(undefined);
-    }
-  };
-
   const selectManagedEvent = (eventId: string) => {
     setManagementSection("participants");
     setOverviewPoll(undefined);
@@ -870,8 +622,7 @@ export function OrganizationDashboard({
   };
 
   const openEventListSection = (eventId: string, section: string, focusId: string) => {
-    eventListPosition.current = { y: window.scrollY, focusId };
-    setReturnToEventList(true);
+    rememberEventListPosition(focusId);
     selectManagedEvent(eventId);
     setManagementSection(section);
   };
@@ -1084,7 +835,7 @@ export function OrganizationDashboard({
                     placeholder="イベント名・場所を検索"
                     onChange={(event) => {
                       setEventSearch(event.target.value);
-                      setEventPageState({ criteria: "", page: 1 });
+                      resetEventPage();
                     }}
                   />
                 </div>
@@ -1095,7 +846,7 @@ export function OrganizationDashboard({
                     setEventStatusFilter(
                       event.target.value as "all" | AizuEvent["status"],
                     );
-                    setEventPageState({ criteria: "", page: 1 });
+                    resetEventPage();
                   }}
                 >
                   <option value="all">すべての状態</option>
@@ -1110,7 +861,7 @@ export function OrganizationDashboard({
                   value={eventSort}
                   onChange={(event) => {
                     setEventSort(event.target.value as "date" | "newest");
-                    setEventPageState({ criteria: "", page: 1 });
+                    resetEventPage();
                   }}
                 >
                   <option value="date">開催が近い順</option>
@@ -1444,45 +1195,16 @@ export function OrganizationDashboard({
             )}
           </div>
           <div hidden={managementSection !== "checkin"}>
-          {!isPublished && <p>イベントの公開中にQR・コード受付を利用できます。</p>}
-          {isPublished && !period && <p>開催日時が未設定のため、QR・コード受付は利用できません。</p>}
-          {isPublished && period && <>
-            <p>QR・コード受付（日本時間） {new Date(period.opensAt).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})} 〜 {new Date(period.closesAt).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})}</p>
-            {managementTime < period.opensAt && <p>受付開始時刻になるとQRと受付コードを配布できます。</p>}
-            {managementTime > period.closesAt && <p>QR・コード受付は終了しました。</p>}
-          </>}
-          {canDistributeCode && checkInCode && (
-            <div className="check-in-panel">
-              {selectedEventId && (
-                <CheckInQrCode eventId={selectedEventId} code={checkInCode} />
-              )}
-              <span>
-                <small>QR受付・6桁受付コード</small>
-                <strong>{checkInCode}</strong>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!checkInWindow(startMillis, endMillis, Date.now())) {
-                    setManagementTime(Date.now());
-                    return;
-                  }
-                  void navigator.clipboard.writeText(checkInCode)
-                    .then(() => setNotice("受付コードをコピーしました。", "success"))
-                    .catch(() => setNotice("受付コードをコピーできませんでした。", "error"));
-                }}
-              >
-                <LinkIcon size={14} />
-                コピー
-              </button>
-            </div>
-          )}
-          {canDistributeCode && <>
-            {!currentCheckIn && <p role="status">受付コードを読み込んでいます。</p>}
-            {currentCheckIn?.error && <p role="alert">受付コードを取得できませんでした。 <button type="button" onClick={() => retryCheckIn(n => n + 1)}>再試行</button></p>}
-            {currentCheckIn?.code === "" && <p>このイベントの受付コードはまだありません。</p>}
-          </>}
-            <button type="button" onClick={() => setManagementSection("participants")}>参加者の出欠を管理</button>
+            {selectedEvent && (
+              <OrganizerCheckIn
+                key={selectedEvent.id}
+                event={selectedEvent}
+                now={managementTime}
+                onClockChange={() => setManagementTime(Date.now())}
+                onManageAttendance={() => setManagementSection("participants")}
+                setNotice={setNotice}
+              />
+            )}
           </div>
           <div hidden={managementSection !== "participants"}>
           <div className="applicant-metrics">
@@ -1816,78 +1538,13 @@ export function OrganizationDashboard({
           )}
           </div>
           <div hidden={managementSection !== "report"}>
-          {selectedEvent && (
-            <fieldset className="event-report-editor" key={selectedEvent.id} disabled={isSavingEventReport}>
-              <h3>イベント終了後の活動報告</h3>
-              <label className="event-report-field">
-                <span>当日の様子、成果、参加者へのお礼など</span>
-                <textarea
-                  aria-label="活動報告本文"
-                  maxLength={2000}
-                  placeholder="活動報告を入力してください"
-                  value={eventReportSummary}
-                  onChange={(event) =>
-                    updateReport({summary: event.target.value})
-                  }
-                />
-              </label>
-              <label className="event-report-field event-report-files">
-                <span>写真（最大4枚）</span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  multiple
-                  aria-label="活動報告の写真"
-                  onChange={(event) =>
-                    updateReport({files: Array.from(event.target.files ?? []).slice(0, 4)})
-                  }
-                />
-                {eventReportFiles.length > 0 && (
-                  <div className="selected-file-list" aria-label="選択した写真">
-                    {eventReportFiles.map((file, index) => (
-                      <span key={`${file.name}-${file.lastModified}`}>
-                        <span className="file-name">{file.name}</span>
-                        <button
-                          type="button"
-                          aria-label={`${file.name}を選択から外す`}
-                          onClick={() =>
-                            updateReport({files: eventReportFiles.filter((_, fileIndex) => fileIndex !== index)})
-                          }
-                        >
-                          <X size={13} />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </label>
-              <label className="application-consent">
-                <input
-                  type="checkbox"
-                  checked={eventReportRightsConfirmed}
-                  onChange={(event) =>
-                    updateReport({confirmed: event.target.checked})
-                  }
-                />
-                <span>
-                  本文・写真の権利を確認し、写っている方へ公開範囲を説明して必要な同意を得ています
-                </span>
-              </label>
-              <button
-                className="primary-action"
-                type="button"
-                disabled={
-                  Boolean(savingReportId) ||
-                  !eventReportSummary.trim() ||
-                  !eventReportRightsConfirmed
-                }
-                onClick={() => void publishEventReport()}
-              >
-                {isSavingEventReport && <Loader2 size={14} className="spin" />}
-                活動報告を公開
-              </button>
-            </fieldset>
-          )}
+            {selectedEvent && (
+              <EventReportEditor
+                key={selectedEvent.id}
+                report={report}
+                onPublish={() => report.publish(selectedEvent, applications)}
+              />
+            )}
           </div>
         </section>
       )}
