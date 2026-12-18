@@ -1437,6 +1437,63 @@ test.describe("emulator-backed role flows", () => {
   await expect(consent).not.toBeChecked();
 });
 
+test("#237 publishes the originating event report after switching events", async ({ page }, testInfo) => {
+  testInfo.setTimeout(60_000);
+  const suffix = projectSuffix(testInfo.project.name);
+  const { fields } = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
+  const events = [
+    { id: `report-origin-${suffix}-${testInfo.retry}`, title: "活動報告 元の企画" },
+    { id: `report-other-${suffix}-${testInfo.retry}`, title: "活動報告 別の企画" },
+  ];
+  for (const event of events) {
+    await writeFirestoreDocument(`events/${event.id}`, { ...fields, title: { stringValue: event.title } });
+  }
+  let beginUpload!: () => void;
+  let releaseUpload!: () => void;
+  const started = new Promise<void>(resolve => { beginUpload = resolve; });
+  const gate = new Promise<void>(resolve => { releaseUpload = resolve; });
+  await page.route(url => url.searchParams.get("name")?.includes(`/${events[0].id}/`) ?? false, async route => {
+    if (route.request().method() === "POST") {
+      beginUpload();
+      await gate;
+    }
+    await route.continue();
+  });
+
+  await login(page, organizationEmail(testInfo.project.name));
+  await page.getByRole("button", { name: /^イベント/ }).click();
+  await page.getByRole("textbox", { name: "企画したイベントを検索" }).fill(events[0].title);
+  await page.locator(".managed-event-row").filter({ hasText: events[0].title })
+    .getByRole("button", { name: new RegExp("^" + events[0].title) }).click();
+  const management = page.getByRole("navigation", { name: "イベント管理" });
+  const openReport = () => management.getByRole("button", { name: "活動報告", exact: true }).click();
+  const body = page.getByLabel("活動報告本文");
+  const consent = page.getByRole("checkbox", { name: /本文・写真の権利/ });
+  await openReport();
+  await body.fill("送信を開始した企画Aの報告");
+  await page.getByLabel("活動報告の写真").setInputFiles(fixtureImage);
+  await consent.check();
+  await page.getByRole("button", { name: "活動報告を公開" }).click();
+  try {
+    await started;
+    await page.getByRole("button", { name: "イベントを変更" }).click();
+    await page.locator(".organization-event-picker-list button").filter({ hasText: events[1].title }).click();
+    await openReport();
+    await expect(body).toHaveValue("");
+    await body.fill("企画Bの下書き");
+  } finally {
+    releaseUpload();
+  }
+  await expect(page.getByText("活動報告を公開しました。")).toBeVisible();
+  await expect(body).toHaveValue("企画Bの下書き");
+  const saved = await readFirestoreDocument(`eventReports/${events[0].id}`);
+  expect(saved.fields?.summary?.stringValue).toBe("送信を開始した企画Aの報告");
+  await page.getByRole("button", { name: "イベントを変更" }).click();
+  await page.locator(".organization-event-picker-list button").filter({ hasText: events[0].title }).click();
+  await openReport();
+  await expect(body).toHaveValue("");
+});
+
 test("#194 #195 opens quick creation details without a sticky footer", async ({page}, testInfo) => {
   await login(page, studentEmail(testInfo.project.name));
   await page.getByRole("button", {name: "企画"}).click();

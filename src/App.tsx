@@ -1231,6 +1231,7 @@ function App() {
   if (appUser.role === "organization") {
     return withDashboardLoading(
       <OrganizationDashboard
+        key={appUser.uid + ":" + appUser.role}
         appUser={appUser}
         accountDeletionRequest={accountDeletionRequest}
         onRequestAccountDeletion={requestAccountDeletion}
@@ -1260,6 +1261,7 @@ function App() {
   if (isCreatorDashboardOpen) {
     return withDashboardLoading(
       <OrganizationDashboard
+        key={appUser.uid + ":" + appUser.role}
         appUser={appUser}
         accountDeletionRequest={accountDeletionRequest}
         onRequestAccountDeletion={requestAccountDeletion}
