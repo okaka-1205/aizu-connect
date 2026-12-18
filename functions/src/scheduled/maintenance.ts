@@ -23,6 +23,7 @@ export const runPurgeExpiredLegalRecords = async (
     ["thirdPartyProvisionLogs", () => (deletedProvisionLogs += 1)],
     ["checkInAttempts", () => (deletedCheckInAttempts += 1)],
     ["pushReceipts", () => undefined],
+    ["eventEmailReceipts", () => undefined],
   ] as const) {
     let hasExpiredRecords = true;
     while (hasExpiredRecords) {

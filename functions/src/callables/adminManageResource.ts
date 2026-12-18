@@ -437,6 +437,7 @@ const deleteUserData = async (
       deleteCollectionGroupDocuments("declined", "studentId", userId),
       deleteMatchingDocuments("pushDevices", "uid", userId),
       deleteMatchingDocuments("pushReceipts", "uid", userId),
+      deleteMatchingDocuments("eventEmailReceipts", "uid", userId),
       deleteMatchingDocuments("notifications", "recipientId", userId),
       deleteMatchingDocuments("savedEvents", "userId", userId),
       deleteMatchingDocuments("savedSearches", "userId", userId),

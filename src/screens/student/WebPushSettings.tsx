@@ -8,11 +8,17 @@ import {
   localPushDevice as device,
   savePushDevice,
 } from "../../lib/webPushDevice";
+import type { ChannelState, PushSetting } from "./NotificationChannels";
+
 const configured = import.meta.env.VITE_FIREBASE_WEB_PUSH_VAPID_KEY as
   string | undefined;
 
-export function WebPushSettings() {
-  const [available, setAvailable] = useState(false);
+export function WebPushSettings({ onChannelChange }: {
+  onChannelChange: (state: ChannelState<PushSetting>) => void;
+}) {
+  const [available, setAvailable] = useState<boolean>();
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [registrationFailed, setRegistrationFailed] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [registered, setRegistered] = useState(false);
@@ -29,8 +35,10 @@ export function WebPushSettings() {
       !configured ||
       !("Notification" in window) ||
       !("serviceWorker" in navigator)
-    )
+    ) {
+      setAvailable(false);
       return;
+    }
     const check = () => {
       setPermission(Notification.permission);
       if (Notification.permission !== "granted") {
@@ -44,8 +52,9 @@ export function WebPushSettings() {
     void import("firebase/messaging")
       .then(async (sdk) => {
         const supported = await sdk.isSupported();
-        if (!active || !supported) return;
-        setAvailable(true);
+        if (!active) return;
+        setAvailable(supported);
+        if (!supported) return;
         const result = await call({ action: "read", deviceId: device() });
         if (!active) return;
         setRegistered(result.data.registered);
@@ -62,12 +71,22 @@ export function WebPushSettings() {
       window.removeEventListener("focus", check);
       document.removeEventListener("visibilitychange", check);
     };
-  }, []);
+  }, [loadAttempt]);
+  useEffect(() => {
+    onChannelChange(available === false ? { state: "非対応" }
+      : registrationFailed ? { state: "登録失敗" }
+      : !loaded ? { state: error ? "取得できません" : "確認中" }
+      : permission === "denied" ? { state: "端末で拒否" }
+      : permission !== "granted" ? { state: "端末で未許可" }
+      : !registered || needsRefresh ? { state: "端末未登録" }
+      : { state: "登録済み", enabled: base });
+  }, [available, base, error, loaded, needsRefresh, onChannelChange, permission, registered, registrationFailed]);
   const register = async () => {
     if (!loaded) return;
     setBusy(true);
     setError("");
     setStatus("");
+    setRegistrationFailed(false);
     try {
       const allowed = await Notification.requestPermission();
       setPermission(allowed);
@@ -96,6 +115,10 @@ export function WebPushSettings() {
       setRegistered(true);
       setStatus("この端末でブラウザー通知を有効にしました。");
     } catch (e) {
+      if (!registered || needsRefresh) {
+        setRegistrationFailed(true);
+        setNeedsRefresh(true);
+      }
       setError(getFirebaseErrorMessage(e));
     } finally {
       setBusy(false);
@@ -107,8 +130,10 @@ export function WebPushSettings() {
       {available && !registered && (
         <p>参加確定や開催中止などを、このアプリを開いていないときも受け取れます。「この端末でブラウザー通知を受け取る」を押し、ブラウザーで許可してください。後から設定する場合は、画面上部の通知からお知らせを確認できます。</p>
       )}
-      {!available ? (
-        <p>この環境ではアプリ内で通知を確認できます。</p>
+      {available === undefined ? (
+        <p>{error ? "対応状況を確認できませんでした。" : "ブラウザーの対応状況を確認中です。"}</p>
+      ) : !available ? (
+        <p>この環境ではブラウザー通知を利用できません。</p>
       ) : (
         <>
           {registered && <p>端末登録済み · {permission === "granted" && !needsRefresh ? "ブラウザー通知許可済み" :
@@ -158,12 +183,13 @@ export function WebPushSettings() {
                   .finally(() => setBusy(false));
               }}
             >
-              {registered && !needsRefresh && permission === "granted" &&
-              <button type="button" disabled={busy} onClick={() => void register()}>通知の登録を更新</button>}
-            {registered && (needsRefresh || permission !== "granted") ? "この端末を再登録" : registered
+              {registrationFailed || (registered && (needsRefresh || permission !== "granted"))
+                ? "この端末を再登録" : registered
                 ? "通知設定を保存"
                 : "この端末でブラウザー通知を受け取る"}
             </button>
+            {registered && !needsRefresh && permission === "granted" &&
+              <button type="button" disabled={busy} onClick={() => void register()}>通知の登録を更新</button>}
             {registered && (
               <button
                 type="button"
@@ -174,6 +200,7 @@ export function WebPushSettings() {
                   void detachWebPush()
                     .then(() => {
                       setRegistered(false);
+                      setRegistrationFailed(false);
                       setStatus("この端末の通知を解除しました。");
                     })
                     .catch((e) => setError(getFirebaseErrorMessage(e)))
@@ -187,7 +214,12 @@ export function WebPushSettings() {
         </>
       )}
       {status && <p role="status">{status}</p>}
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{error}{" "}
+        {!loaded && <button type="button" onClick={() => {
+          setError("");
+          setLoadAttempt(n => n + 1);
+        }}>登録状況を再取得</button>}
+      </p>}
     </section>
   );
 }

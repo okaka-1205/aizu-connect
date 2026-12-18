@@ -39,7 +39,7 @@ import type {
 import { AccountDeletionPanel } from "../shared/AccountDeletionPanel";
 import { ProfileEditor } from "./ProfileEditor";
 import { InvitationPreference } from "../shared/EventQuestionnaires";
-import { WebPushSettings } from "./WebPushSettings";
+import { NotificationChannels } from "./NotificationChannels";
 
 export function ProfileTab({
   openNotificationSettings = false,
@@ -628,40 +628,41 @@ export function ProfileTab({
         </button>
         {isNotificationSettingsOpen && (
           <div className="notification-settings-panel">
-            <InvitationPreference uid={appUser.uid}/>
-            <WebPushSettings/>
-            {(
-              [
-                ["newEvents", "新着イベント"],
-                ["applicationUpdates", "申請状況の更新"],
-                ["chatMessages", "メッセージ"],
-                ["eventReminders", "開催前のリマインド"],
-              ] as const
-            ).map(([key, label]) => (
-              <label className="preference-row" key={key}>
-                <span>{label}</span>
-                <input
-                  type="checkbox"
-                  checked={notificationPreferences[key]}
-                  disabled={isSavingNotifications}
-                  onChange={async (event) => {
-                    setIsSavingNotifications(true);
-                    try {
-                      await onSaveNotificationPreferences({
-                        [key]: event.target.checked,
-                      });
-                    } catch (error) {
-                      setProfileMessage(
-                        getFirebaseErrorMessage(error),
-                        "error",
-                      );
-                    } finally {
-                      setIsSavingNotifications(false);
-                    }
-                  }}
-                />
-              </label>
-            ))}
+            <NotificationChannels key={appUser.uid} preferences={notificationPreferences}>
+              <InvitationPreference uid={appUser.uid}/>
+              {(
+                [
+                  ["newEvents", "新着イベント"],
+                  ["applicationUpdates", "申請状況の更新"],
+                  ["chatMessages", "メッセージ"],
+                  ["eventReminders", "開催前のリマインド"],
+                ] as const
+              ).map(([key, label]) => (
+                <label className="preference-row" key={key}>
+                  <span>{label}</span>
+                  <input
+                    type="checkbox"
+                    checked={notificationPreferences[key]}
+                    disabled={isSavingNotifications}
+                    onChange={async (event) => {
+                      setIsSavingNotifications(true);
+                      try {
+                        await onSaveNotificationPreferences({
+                          [key]: event.target.checked,
+                        });
+                      } catch (error) {
+                        setProfileMessage(
+                          getFirebaseErrorMessage(error),
+                          "error",
+                        );
+                      } finally {
+                        setIsSavingNotifications(false);
+                      }
+                    }}
+                  />
+                </label>
+              ))}
+            </NotificationChannels>
           </div>
         )}
         <button

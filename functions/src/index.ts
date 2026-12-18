@@ -83,6 +83,9 @@ export {eventContact, deliverEventNotice} from "./callables/eventContacts";
 export {
   eventQuestionnaires, sendPollReminders,
 } from "./callables/eventQuestionnaires";
+export {
+  configureEventEmail, dispatchEventEmail,
+} from "./callables/emailNotifications";
 export {configureWebPush, dispatchWebPush} from "./callables/pushNotifications";
 export {
   syncApprovedEventChange,
