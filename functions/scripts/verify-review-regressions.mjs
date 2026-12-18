@@ -889,18 +889,20 @@ try {
   });
 
   await check("#146 recruitment follows are scoped to the organizer and revocable", async () => {
+    const follower = "review-recruitment-follower";
+    await user(follower);
     const eventId = "ux-review-recruitment-follow";
     await event(eventId, {status: "published", startAt: Timestamp.fromMillis(Date.now() + 86400000)});
     const call = (uid, action, args = {}) => invoke("eventQuestionnaires", uid, {eventId, action, ...args});
-    await call(deputy, "preferences", {enabled: false});
-    await call(deputy, "recruitmentFollow", {enabled: true});
-    await call(deputy, "recruitmentFollow", {enabled: true});
-    assert.deepEqual((await call(owner, "recruitmentFollowers")).targets, [deputy]);
+    await call(follower, "preferences", {enabled: false});
+    await call(follower, "recruitmentFollow", {enabled: true});
+    await call(follower, "recruitmentFollow", {enabled: true});
+    assert.deepEqual((await call(owner, "recruitmentFollowers")).targets, [follower]);
     await assert.rejects(call(student, "recruitmentFollowers"), {code: "permission-denied"});
-    await call(owner, "recruitmentSave", {targets: [deputy]});
-    assert.equal((await call(deputy, "recruitmentStatus")).eligible, true);
-    await call(deputy, "recruitmentFollow", {enabled: false});
-    assert.equal((await call(deputy, "recruitmentStatus")).eligible, false);
+    await call(owner, "recruitmentSave", {targets: [follower]});
+    assert.equal((await call(follower, "recruitmentStatus")).eligible, true);
+    await call(follower, "recruitmentFollow", {enabled: false});
+    assert.equal((await call(follower, "recruitmentStatus")).eligible, false);
     assert.deepEqual((await call(owner, "recruitmentFollowers")).targets, []);
   });
 

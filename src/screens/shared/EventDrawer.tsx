@@ -57,6 +57,7 @@ export function EventDrawer({
   onClose,
   onOpenChat,
   showPollShortcut = false,
+  onManageEvent,
   pendingPollCount = 0,
 }: {
   event: AizuEvent;
@@ -68,8 +69,10 @@ export function EventDrawer({
   onClose: () => void;
   onOpenChat?: () => void;
   showPollShortcut?: boolean;
+  onManageEvent?: () => void;
   pendingPollCount?: number;
 }) {
+  const ownsEvent = Boolean(event.createdBy && event.createdBy === auth.currentUser?.uid);
   const hasCommerceDisclosure = hasRequiredCommerceDisclosure(event);
   const canApply = Boolean(event.createdBy) && hasCommerceDisclosure && !applicationClosed(event);
   const capacity = Number(event.capacity ?? 0);
@@ -296,13 +299,18 @@ export function EventDrawer({
             </div>
             {event.status === "published" && !previewMode && (
               <div className="detail-secondary-actions event-communication-actions">
-                {showPollShortcut && (
-                  <a href="#event-drawer-questionnaires">
+                {showPollShortcut && pendingPollCount > 0 && !ownsEvent && (
+                  <button type="button" onClick={() => {
+                    const section = document.getElementById("event-drawer-questionnaires");
+                    section?.focus({preventScroll: true});
+                    section?.scrollIntoView({block: "start"});
+                  }}>
                     追加アンケート{pendingPollCount > 0 ? `（未回答 ${pendingPollCount}件）` : ""}
-                  </a>
+                  </button>
                 )}
+                {ownsEvent && onManageEvent && <button type="button" onClick={onManageEvent}>イベントを管理</button>}
                 {onOpenChat && <button type="button" onClick={onOpenChat}>全体チャット</button>}
-                <EventContactButton eventId={event.id} start="inquiries" label="主催者だけに問い合わせる"/>
+                {!ownsEvent && <EventContactButton eventId={event.id} start="inquiries" label="主催者だけに問い合わせる"/>}
               </div>
             )}
             <section className="detail-section">
@@ -350,7 +358,7 @@ export function EventDrawer({
 
                 </div>
               </dl>
-              {event.status==="published"&&!previewMode&&<div id="event-drawer-questionnaires"><EventQuestionnaires key={event.id} eventId={event.id}/></div>}
+              {event.status==="published"&&!previewMode&&!ownsEvent&&<div id="event-drawer-questionnaires" tabIndex={-1}><EventQuestionnaires key={event.id} eventId={event.id}/></div>}
               <div className="detail-secondary-actions">
                 {event.startAt ? (
                   <a

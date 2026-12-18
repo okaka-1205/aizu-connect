@@ -55,6 +55,11 @@ export function HomeTab(props: {
   recommendedEvent?: AizuEvent;
   recommendationLabel: string;
   pendingPolls?: StudentPollTask[];
+  pendingPollError?: boolean;
+  onRetryPolls?: () => void;
+  onLoadMorePollEvents?: () => void;
+  notificationGuideMessage?: string;
+  onOpenNotificationSettings?: () => void;
   onOpenPoll?: (eventId: string, pollId?: string) => void;
   onOpenEventChange?: (eventId: string) => void;
   showNotificationGuide?: boolean;
@@ -72,6 +77,7 @@ export function HomeTab(props: {
   setFilter: (value: Filter) => void;
   onReport: (event: AizuEvent) => void;
   openEventChat?: (eventId: string) => (() => void) | undefined;
+  onManageEvent?: () => void;
   canOpenEventPolls?: (eventId: string) => boolean;
   pendingPollCount?: (eventId: string) => number;
 
@@ -92,10 +98,15 @@ export function HomeTab(props: {
     setFilter,
   } = props;
   const otherEvents = events.filter((event) => event.id !== recommendedEvent?.id);
-  const recentEvents = otherEvents.length ? otherEvents : events;
+  const recentEvents = otherEvents;
   const changes = applications.filter((app) => app.latestChangeImportant && !app.changeResponse &&
     ["pending", "waitlisted", "confirmed"].includes(app.status) && (app.eventStartAt?.toMillis() ?? 0) > Date.now());
-  const polls = (props.pendingPolls ?? []).filter((poll) => poll.deadline > Date.now());
+  const now = Date.now();
+  const polls = (props.pendingPolls ?? []).filter((poll) => poll.deadline > now);
+  const [visiblePolls, setVisiblePolls] = useState(8);
+  const upcomingApplication = applications.filter(app =>
+    ["pending", "confirmed"].includes(app.status) && (app.eventStartAt?.toMillis() ?? 0) >= now,
+  ).sort((a, b) => a.eventStartAt!.toMillis() - b.eventStartAt!.toMillis())[0];
   return (
     <section className="tab-page home-page">
       <button
@@ -128,17 +139,14 @@ export function HomeTab(props: {
       {props.showNotificationGuide && (
         <section className="event-tool" aria-label="通知の使い方">
           <strong>参加先からの連絡を受け取る</strong>
-          <p>お知らせは画面上部の通知から確認できます。対応端末ではプロフィールの通知設定からブラウザー通知も受け取れます。</p>
+          <p>お知らせは画面上部の通知から確認できます。{props.notificationGuideMessage}</p>
           <div className="event-tool-row">
-            <button type="button" onClick={() => {
-              props.onDismissNotificationGuide?.();
-              setActiveTab("profile");
-            }}>プロフィールの設定へ</button>
+            <button type="button" onClick={props.onOpenNotificationSettings}>プロフィールの設定へ</button>
             <button type="button" onClick={props.onDismissNotificationGuide}>あとで設定</button>
           </div>
         </section>
       )}
-      {(changes.length > 0 || polls.length > 0) && (
+      {(changes.length > 0 || polls.length > 0 || props.pendingPollError || props.onLoadMorePollEvents) && (
         <section className="event-tool" aria-label="対応が必要なイベント">
           <h2>対応が必要なイベント</h2>
           {changes.map((app) => (
@@ -146,32 +154,28 @@ export function HomeTab(props: {
               {app.eventTitle} · 開催変更に回答
             </button>
           ))}
-          {polls.slice(0, 8).map((poll) => (
+          {props.pendingPollError && <p role="status">未回答の情報を更新できませんでした。 <button type="button" onClick={props.onRetryPolls}>再試行</button></p>}
+          {polls.slice(0, visiblePolls).map((poll) => (
             <button key={`${poll.eventId}:${poll.id}`} type="button"
               onClick={() => props.onOpenPoll?.(poll.eventId, poll.id)}>
               {poll.eventTitle} · {poll.title} · {taskDeadline.format(poll.deadline)}まで
             </button>
           ))}
+          {props.onLoadMorePollEvents && <button type="button" onClick={props.onLoadMorePollEvents}>他の参加先の未回答を探す</button>}
+          {polls.length > visiblePolls && <button type="button" onClick={() => setVisiblePolls(n => n + 8)}>未回答をもっと見る（残り{polls.length - visiblePolls}件）</button>}
         </section>
       )}
-      {applications.some((application) =>
-        ["pending", "confirmed"].includes(application.status),
-      ) && (
+      {upcomingApplication && (
         <section className="upcoming-banner">
           <div className="upcoming-banner-icon">
             <CalendarClock size={19} />
           </div>
           <div>
             <p className="eyebrow">申請状況</p>
-            <strong>
-              {applications.find((application) =>
-                ["confirmed", "pending"].includes(application.status),
-              )?.eventTitle ?? "参加予定のイベント"}
-            </strong>
+            <strong>{upcomingApplication.eventTitle}</strong>
+            <span>{taskDeadline.format(upcomingApplication.eventStartAt!.toMillis())}</span>
             <span>
-              {applications.find((application) =>
-                ["confirmed", "pending"].includes(application.status),
-              )?.status === "confirmed"
+              {upcomingApplication.status === "confirmed"
                 ? "参加確定。開催前に詳細を確認しましょう。"
                 : "主催者が申請を確認しています。"}
             </span>
@@ -201,7 +205,7 @@ export function HomeTab(props: {
               />
             )}
           </section>
-          <section>
+          {recentEvents.length > 0 && <section>
             <SectionHeading
               title="新着イベント"
               action="イベントを見る"
@@ -220,11 +224,12 @@ export function HomeTab(props: {
                 />
               ))}
             </div>
-          </section>
+          </section>}
           {props.selectedEvent && (
             <EventDrawer
               event={props.selectedEvent}
               onOpenChat={props.openEventChat?.(props.selectedEvent.id)}
+              onManageEvent={props.onManageEvent}
               showPollShortcut={props.canOpenEventPolls?.(props.selectedEvent.id)}
               pendingPollCount={props.pendingPollCount?.(props.selectedEvent.id)}
               applied={hasApplied(props.selectedEvent.id)}
@@ -286,6 +291,7 @@ export function SearchTab(props: {
   onResetFilters: () => void;
   onReport: (event: AizuEvent) => void;
   openEventChat?: (eventId: string) => (() => void) | undefined;
+  onManageEvent?: () => void;
   canOpenEventPolls?: (eventId: string) => boolean;
   pendingPollCount?: (eventId: string) => number;
 
@@ -788,6 +794,7 @@ export function SearchTab(props: {
         <EventDrawer
           event={props.selectedEvent}
           onOpenChat={props.openEventChat?.(props.selectedEvent.id)}
+          onManageEvent={props.onManageEvent}
           showPollShortcut={props.canOpenEventPolls?.(props.selectedEvent.id)}
           pendingPollCount={props.pendingPollCount?.(props.selectedEvent.id)}
           applied={props.hasApplied(props.selectedEvent.id)}

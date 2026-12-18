@@ -152,6 +152,7 @@ const inquiry = async (ctx: Context, action: string) => {
       id: doc.id,
       name: doc.get("name"),
       resolved: doc.get("resolved") === true,
+      updatedAt: doc.get("updatedAt")?.toMillis() ?? null,
     });
     if (!manager) {
       const thread = await tx.get(own);
@@ -201,28 +202,39 @@ const inquiry = async (ctx: Context, action: string) => {
   }
   const messages = ref.collection("messages");
   if (action === "inquiryPage") {
-    let query = messages.orderBy("createdAt", "desc")
-      .orderBy(FieldPath.documentId(), "desc").limit(101);
+    const ordered = messages.orderBy("createdAt", "desc")
+      .orderBy(FieldPath.documentId(), "desc");
+    let query = ordered.limit(101);
+    const focus = input.messageId ?
+      await tx.get(messages.doc(requiredDocumentId(input.messageId))) : null;
     if (input.before) {
       const cursor = await tx.get(
         messages.doc(requiredDocumentId(input.before)),
       );
       if (!cursor.exists) throw invalid();
       query = query.startAfter(cursor);
+    } else if (focus?.exists) {
+      query = ordered.startAt(focus).limit(51);
     }
     const page = await tx.get(query);
-    const rows = page.docs.slice(0, 100).reverse();
+    const olderLimit = focus?.exists && !input.before ? 50 : 100;
+    const rows = page.docs.slice(0, olderLimit).reverse();
+    const newer = focus?.exists && !input.before ?
+      (await tx.get(ordered.endBefore(focus).limitToLast(50))).docs.reverse() :
+      [];
     const toReply = (d: FirebaseFirestore.DocumentSnapshot) => ({
       id: d.id, text: d.get("text"), fromOrganizer: d.get("fromOrganizer"),
+      createdAt: d.get("createdAt")?.toMillis() ?? null,
     });
-    const focus = input.messageId ?
-      await tx.get(messages.doc(requiredDocumentId(input.messageId))) : null;
     return {
       title: ctx.title,
+      thread: manager ? {id: thread.id, name: thread.get("name"),
+        resolved: thread.get("resolved") === true,
+        updatedAt: thread.get("updatedAt")?.toMillis() ?? null} : null,
       startAt: (await tx.get(db.doc("events/" + eventId)))
         .get("startAt")?.toMillis() ?? null,
-      replies: rows.map(toReply),
-      next: page.size > 100 ? rows[0].id : null,
+      replies: [...rows, ...newer].map(toReply),
+      next: page.size > olderLimit ? rows[0].id : null,
       focus: focus?.exists ? toReply(focus) : null,
     };
   }
@@ -343,7 +355,10 @@ export async function handleEventContact(
   input: Record<string, unknown>,
 ) {
   return db.runTransaction(async (tx) => {
-    const ctx = await context(tx, uid, input);
+    const resolved = await context(tx, uid, input);
+    const ctx = input.personal === true && ["list", "attachment", "confirm",
+      "publish", "remind"].includes(String(input.action)) ?
+      {...resolved, manager: false} : resolved;
     switch (input.action) {
     case "list":
       return readNotices(ctx);

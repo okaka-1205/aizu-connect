@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BrandMark, SectionHeading } from "../../components/ui/AppPrimitives";
 import { useDialogAccessibility } from "../../hooks/useDialogAccessibility";
@@ -37,6 +37,7 @@ import { activitySchedule } from "../../lib/applicationForms";
 export function ActivityTab(props: {
   applications: EventApplication[];
   arrival?: Arrival|null;
+  onArrivalFocused?: (id: string) => void;
   activities: ActivityRecord[];
   userName: string;
   activityYear: number;
@@ -77,8 +78,10 @@ export function ActivityTab(props: {
     [props.applications, activityView],
   );
   const arrival=props.arrival;
+  const onArrivalFocused = useEffectEvent((id: string) => props.onArrivalFocused?.(id));
   useEffect(()=>{
-    if(!arrival||focusedId.current===arrival.application.id)return;
+    if (!arrival) {focusedId.current = ""; return;}
+    if (focusedId.current === arrival.application.id) return;
     const {application,code}=arrival;
     const targetView=["pending","waitlisted","confirmed"].includes(application.status)?"upcoming":"history";
     if(activityView!==targetView){setActivityView(targetView);return;}
@@ -89,6 +92,7 @@ export function ActivityTab(props: {
       focusedId.current=application.id;
       row.scrollIntoView({block:"center"});
       (row.querySelector<HTMLInputElement>(".student-check-in input")??row).focus({preventScroll:true});
+      onArrivalFocused(application.id);
     });
     return ()=>cancelAnimationFrame(frame);
   },[arrival,activityView]);

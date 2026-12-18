@@ -696,12 +696,22 @@ function App() {
       : null;
   const [contactNotice,setContactNotice]=useState<{eventId:string;noticeId?:string;messageId?:string;inquiry?:boolean}|null>(null);
   const [pollNotice,setPollNotice]=useState<{eventId:string;noticeId?:string}|null>(null);
+  const [consumedEntry, setConsumedEntry] = useState("");
   const [focusedApplication, setFocusedApplication] = useState<EventApplication | null>(null);
   const [dismissedPushGuide, setDismissedPushGuide] = useState("");
+  const [openNotificationSettings, setOpenNotificationSettings] = useState(false);
+  const [pollTaskError, setPollTaskError] = useState("");
+  const [pollTaskRetry, retryPollTasks] = useState(0);
+  useEffect(() => {
+    if (activeTab !== "activity") setFocusedApplication(null);
+    if (activeTab !== "profile") setOpenNotificationSettings(false);
+  }, [activeTab]);
   const [pollTasks, setPollTasks] = useState<{scope: string; items: StudentPollTask[]}>();
-  const pollEventIds = JSON.stringify([...new Set(applications
+  const [pollEventLimit, setPollEventLimit] = useState(30);
+  const availablePollEventIds = [...new Set(applications
     .filter(app => ["confirmed", "pending", "attended", "waitlisted", "absent"].includes(app.status))
-    .map(app => app.eventId))].slice(0, 30));
+    .map(app => app.eventId))];
+  const pollEventIds = JSON.stringify(availablePollEventIds.slice(0, pollEventLimit));
   const pollTaskScope = JSON.stringify([activeStudentUid, pollEventIds]);
   const pendingPolls = pollTasks?.scope === pollTaskScope ? pollTasks.items : [];
   const canOpenEventPolls = (eventId: string) => applications.some(app =>
@@ -711,25 +721,35 @@ function App() {
     if (!activeStudentUid || activeTab !== "home" || pollNotice) return;
     let active = true;
     const eventIds = JSON.parse(pollEventIds) as string[];
+    let loading = false;
     const refreshPending = () => {
+      if (document.visibilityState !== "visible" || loading) return;
       if (!eventIds.length) {
         setPollTasks({scope: pollTaskScope, items: []});
         return;
       }
-      void httpsCallable<{action: string; eventIds: string[]}, StudentPollTask[]>(functions, "eventQuestionnaires")({
-        action: "pendingPolls", eventIds,
-      }).then(({data}) => { if (active) setPollTasks({scope: pollTaskScope, items: data}); })
-        .catch(() => { if (active) setPollTasks({scope: pollTaskScope, items: []}); });
+      loading = true;
+      const listPending = httpsCallable<{action: string; eventIds: string[]}, StudentPollTask[]>(functions, "eventQuestionnaires");
+      const pages = Array.from({length: Math.ceil(eventIds.length / 30)}, (_, i) =>
+        eventIds.slice(i * 30, i * 30 + 30));
+      void Promise.all(pages.map(ids => listPending({action: "pendingPolls", eventIds: ids}))).then(pages => {
+        if (!active) return;
+        const items = pages.flatMap(({data}) => data).sort((a, b) => a.deadline - b.deadline);
+        setPollTasks({scope: pollTaskScope, items});
+        setPollTaskError("");
+      }).catch(() => {
+        if (active) setPollTaskError(pollTaskScope);
+      }).finally(() => { loading = false; });
     };
     refreshPending();
     const timer = window.setInterval(refreshPending, 60000);
-    window.addEventListener("focus", refreshPending);
+    document.addEventListener("visibilitychange", refreshPending);
     return () => {
       active = false;
       window.clearInterval(timer);
-      window.removeEventListener("focus", refreshPending);
+      document.removeEventListener("visibilitychange", refreshPending);
     };
-  }, [activeStudentUid, activeTab, pollEventIds, pollNotice, pollTaskScope]);
+  }, [activeStudentUid, activeTab, pollEventIds, pollNotice, pollTaskScope, pollTaskRetry]);
   const openContactNotification=(item:NotificationItem)=>{
     if(item.targetId&&item.targetType==="event_poll"){
       setPollNotice({eventId:item.targetId,noticeId:item.noticeId});
@@ -1672,18 +1692,30 @@ function App() {
               recommendedEvent,
               recommendationLabel,
               pendingPolls,
+              onLoadMorePollEvents: availablePollEventIds.length > pollEventLimit || hasMoreApplications
+                ? () => {
+                    setPollEventLimit(n => n + 30);
+                    if (hasMoreApplications) setApplicationQueryLimit(n => n + 50);
+                  }
+                : undefined,
+              pendingPollError: pollTaskError === pollTaskScope,
+              onRetryPolls: () => retryPollTasks(n => n + 1),
               onOpenPoll: (eventId: string, noticeId?: string) => setPollNotice({eventId, noticeId}),
               onOpenEventChange: (eventId: string) => {
                 setFocusedApplication(applications.find(app => app.eventId === eventId) ?? null);
                 setActiveTab("activity");
               },
               showNotificationGuide: Boolean(activeStudentUid && dismissedPushGuide !== activeStudentUid &&
-                !window.localStorage.getItem(`aizu-connect:notification-guide:${activeStudentUid}`) &&
                 (typeof Notification === "undefined" || Notification.permission !== "granted")),
-              onDismissNotificationGuide: () => {
-                if (!activeStudentUid) return;
-                setDismissedPushGuide(activeStudentUid);
-                window.localStorage.setItem(`aizu-connect:notification-guide:${activeStudentUid}`, "1");
+              onDismissNotificationGuide: () => setDismissedPushGuide(activeStudentUid ?? ""),
+              notificationGuideMessage: typeof Notification === "undefined"
+                ? "この端末ではアプリ内の通知を確認してください。"
+                : Notification.permission === "denied"
+                  ? "ブラウザー通知を許可するには端末の設定を変更してください。"
+                  : "対応端末ではブラウザー通知も受け取れます。",
+              onOpenNotificationSettings: () => {
+                setOpenNotificationSettings(true);
+                setActiveTab("profile");
               },
               applications,
               savedEventIds,
@@ -1693,6 +1725,7 @@ function App() {
               toggleSaved,
               hasApplied,
               openEventChat,
+              onManageEvent: () => setIsCreatorDashboardOpen(true),
               canOpenEventPolls,
               pendingPollCount: (eventId: string) => pendingPolls.filter(poll => poll.eventId === eventId).length,
 
@@ -1730,6 +1763,7 @@ function App() {
               selectedEvent,
               hasApplied,
               openEventChat,
+              onManageEvent: () => setIsCreatorDashboardOpen(true),
               canOpenEventPolls,
               pendingPollCount: (eventId: string) => pendingPolls.filter(poll => poll.eventId === eventId).length,
 
@@ -1799,7 +1833,12 @@ function App() {
           <Suspense fallback={<DeferredContentLoading />}>
             <ActivityTab
               {...{
-                arrival: arrival ?? (focusedApplication ? {application: focusedApplication} : null),
+                arrival: focusedApplication ? {application: focusedApplication} :
+                  arrival?.application.id === consumedEntry ? null : arrival,
+                onArrivalFocused: (id: string) => {
+                  if (arrival) setConsumedEntry(arrival.application.id);
+                  setFocusedApplication(current => current?.id === id ? null : current);
+                },
                 applications: arrival ? [arrival.application,...applications.filter(a=>a.id!==arrival.application.id)] : applications,
                 activities,
                 userName: appUser.displayName,
@@ -1880,6 +1919,7 @@ function App() {
         {activeTab === "profile" && (
           <Suspense fallback={<DeferredContentLoading />}>
             <ProfileTab
+              openNotificationSettings={openNotificationSettings}
               appUser={appUser}
               applications={applications}
               activities={activities}

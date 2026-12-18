@@ -12,7 +12,7 @@ import {
   Settings,
   ShieldCheck,
 } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Field } from "../../components/Field";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { ImageCropDialog } from "../../components/ImageCropDialog";
@@ -42,6 +42,7 @@ import { InvitationPreference } from "../shared/EventQuestionnaires";
 import { WebPushSettings } from "./WebPushSettings";
 
 export function ProfileTab({
+  openNotificationSettings = false,
   appUser,
   applications,
   activities,
@@ -62,6 +63,7 @@ export function ProfileTab({
   onLogout,
 }: {
   appUser: AppUser;
+  openNotificationSettings?: boolean;
   applications: EventApplication[];
   activities: ActivityRecord[];
   activityByMonth: { month: number; count: number }[];
@@ -128,7 +130,16 @@ export function ProfileTab({
     null,
   );
   const [isNotificationSettingsOpen, setIsNotificationSettingsOpen] =
-    useState(false);
+    useState(openNotificationSettings);
+  useEffect(() => {
+    if (!openNotificationSettings) return;
+    const frame = requestAnimationFrame(() => {
+      const button = document.getElementById("student-notification-settings");
+      button?.scrollIntoView({block: "center"});
+      button?.focus({preventScroll: true});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [openNotificationSettings]);
   const [areAllSavedEventsVisible, setAreAllSavedEventsVisible] =
     useState(false);
   const [isSavingNotifications, setIsSavingNotifications] = useState(false);
@@ -600,6 +611,8 @@ export function ProfileTab({
         <button
           className="settings-row"
           type="button"
+          id="student-notification-settings"
+          aria-expanded={isNotificationSettingsOpen}
           onClick={() => setIsNotificationSettingsOpen((current) => !current)}
         >
           <div className="settings-icon">

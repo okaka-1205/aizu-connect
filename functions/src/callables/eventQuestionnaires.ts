@@ -1,4 +1,4 @@
-import {createHash} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 import {FieldPath, FieldValue, Timestamp} from "firebase-admin/firestore";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import {onSchedule} from "firebase-functions/v2/scheduler";
@@ -115,6 +115,10 @@ const followRef = (ownerId: string, studentId: string) =>
   db.collection("recruitmentFollowers")
     .doc(notificationId(ownerId, studentId, "follow"));
 
+const recruitmentConsent = (
+  follow: FirebaseFirestore.DocumentSnapshot, global: boolean,
+) => follow.exists ? follow.get("enabled") !== false : global;
+
 const consentingStudents = async (
   tx: Tx, targets: string[], ownerId: string,
 ) => {
@@ -126,8 +130,9 @@ const consentingStudents = async (
   );
   return targets.filter((_, i) => {
     const account = checks[i + targets.length];
-    const consent = checks[i].get("enabled") === true ||
-      checks[i + 2 * targets.length].exists;
+    const consent = recruitmentConsent(
+      checks[i + 2 * targets.length], checks[i].get("enabled") === true,
+    );
     return consent &&
       account.get("status") === "active" && account.get("role") === "student";
   });
@@ -155,15 +160,18 @@ export const eventQuestionnaires = onCall(
         if (actor.role !== "student") return deny();
         const subscriptions = await tx.get(db.collection("recruitmentFollowers")
           .where("studentId", "==", uid));
-        return subscriptions.docs.map((doc) => ({
-          ownerId: doc.get("ownerId") as string,
-          name: doc.get("organizer") as string,
-        }));
+        return subscriptions.docs.filter((doc) => doc.get("enabled") !== false)
+          .map((doc) => ({
+            ownerId: doc.get("ownerId") as string,
+            name: doc.get("organizer") as string,
+          }));
       }
       if (input.action === "recruitmentUnfollow") {
         if (actor.role !== "student") return deny();
         const ownerId = requiredDocumentId(input.ownerId);
-        tx.delete(followRef(ownerId, uid));
+        tx.set(followRef(ownerId, uid), {
+          ownerId, studentId: uid, enabled: false,
+        });
         return {ok: true};
       }
       if (input.action === "pendingPolls") {
@@ -178,21 +186,30 @@ export const eventQuestionnaires = onCall(
               !countsAsApplicant.includes(app.get("status"))) return [];
           const event = await readLiveEvent(tx, eventId, "published");
           if (!event) return [];
-          const polls = await tx.get(event.ref.collection("polls")
+          const activePolls = event.ref.collection("polls")
             .where("deadline", ">", Timestamp.now())
-            .orderBy("deadline").limit(30));
-          const eligible = polls.docs.filter((poll) =>
-            poll.get("audience") === "applicants" ||
-            ["confirmed", "attended"].includes(app.get("status")));
-          if (!eligible.length) return [];
-          const answers = await tx.getAll(...eligible.map((poll) =>
-            poll.ref.collection("pollResponses").doc(uid)));
-          return eligible.flatMap((poll, index) =>
-            answers[index]?.exists ? [] : [{
-              eventId, id: poll.id, title: poll.get("title") as string,
-              eventTitle: event.get("title") as string,
-              deadline: poll.get("deadline").toMillis() as number,
-            }]);
+            .orderBy("deadline").orderBy(FieldPath.documentId()).limit(30);
+          const items = [];
+          let cursor: FirebaseFirestore.QueryDocumentSnapshot | undefined;
+          do {
+            const page = await tx.get(cursor ?
+              activePolls.startAfter(cursor) : activePolls);
+            const eligible = page.docs.filter((poll) =>
+              poll.get("audience") === "applicants" ||
+              ["confirmed", "attended"].includes(app.get("status")));
+            const answers = eligible.length ? await tx.getAll(
+              ...eligible.map((poll) =>
+                poll.ref.collection("pollResponses").doc(uid)),
+            ) : [];
+            items.push(...eligible.flatMap((poll, index) =>
+              answers[index]?.exists ? [] : [{
+                eventId, id: poll.id, title: poll.get("title") as string,
+                eventTitle: event.get("title") as string,
+                deadline: poll.get("deadline").toMillis() as number,
+              }]));
+            cursor = page.size === 30 ? page.docs[page.size - 1] : undefined;
+          } while (cursor);
+          return items;
         }));
         return results.flat().sort((a, b) => a.deadline - b.deadline);
       }
@@ -256,18 +273,21 @@ async function manageRecruitment(
     if (action === "recruitmentFollow" && typeof input.enabled === "boolean") {
       if (input.enabled) {
         tx.set(follow, {
-          ownerId, studentId: uid,
+          ownerId, studentId: uid, enabled: true,
           organizer: event.organizationName ?? event.title,
           updatedAt: stamp(),
         });
       } else {
-        tx.delete(follow);
+        tx.set(follow, {ownerId, studentId: uid, enabled: false});
       }
       return {following: input.enabled};
     }
-    const following = (await tx.get(follow)).exists;
-    const eligible = targets.includes(uid) && (following ||
-      (await tx.get(optIn(uid))).get("enabled") === true);
+    const subscription = await tx.get(follow);
+    const following = subscription.exists &&
+      subscription.get("enabled") !== false;
+    const eligible = targets.includes(uid) && recruitmentConsent(
+      subscription, (await tx.get(optIn(uid))).get("enabled") === true,
+    );
     const application = eligible ? await tx.get(
       db.doc(`eventApplications/${eventId}_${uid}`),
     ) : null;
@@ -297,11 +317,16 @@ async function manageRecruitment(
   }
   if (action === "recruitmentFollowers") {
     if (!open) return deny();
-    const rows = await tx.get(db.collection("recruitmentFollowers")
-      .where("ownerId", "==", uid).limit(101));
-    const candidates = rows.docs.map((doc) => doc.get("studentId") as string);
+    let query = db.collection("recruitmentFollowers")
+      .where("ownerId", "==", uid).orderBy(FieldPath.documentId()).limit(101);
+    if (input.after) query = query.startAfter(requiredDocumentId(input.after));
+    const rows = await tx.get(query);
+    const page = rows.docs.slice(0, 100);
+    const candidates = page.filter((doc) => doc.get("enabled") !== false)
+      .map((doc) => doc.get("studentId") as string);
     const members = await consentingStudents(tx, candidates, uid);
-    return {targets: members.slice(0, 100), hasMore: rows.size > 100};
+    return {targets: members, hasMore: rows.size > 100,
+      next: rows.size > 100 ? page[page.length - 1].id : null};
   }
   if (action === "recruitmentSave") {
     if (!open) return deny();
@@ -445,13 +470,21 @@ async function managePoll(
       },
     };
   }
-  if (input.action === "pollWorkload") {
+  if (["pollWorkload", "pollWorkloadPage"].includes(input.action)) {
     if (!owner) return deny();
-    const polls = await tx.get(collection
-      .where("deadline", ">", Timestamp.now()).orderBy("deadline").limit(10));
-    if (polls.empty) return [];
+    const activePolls = collection.where("deadline", ">", Timestamp.now())
+      .orderBy("deadline").orderBy(FieldPath.documentId()).limit(21);
+    const cursor = input.after ?
+      await tx.get(collection.doc(requiredDocumentId(input.after))) : null;
+    const polls = await tx.get(cursor?.exists ?
+      activePolls.startAfter(cursor) : activePolls);
+    if (polls.empty) {
+      return input.action === "pollWorkload" ? [] :
+        {items: [], next: null};
+    }
     const members = await roster(tx, eventId);
-    return Promise.all(polls.docs.map(async (poll) => {
+    const page = polls.docs.slice(0, 20);
+    const items = await Promise.all(page.map(async (poll) => {
       const eligible = new Set(members
         .filter((app) => canRead(poll.get("audience"), app.status))
         .map((app) => app.uid));
@@ -466,6 +499,8 @@ async function managePoll(
         answered, total: eligible.size,
       };
     }));
+    return input.action === "pollWorkload" ? items :
+      {items, next: polls.size > 20 ? polls.docs[19].id : null};
   }
   const toPoll = (doc: FirebaseFirestore.DocumentSnapshot) => ({
     id: doc.id,
@@ -474,6 +509,11 @@ async function managePoll(
       pending: Boolean(doc.get("pendingDelivery")),
       reminderAt: doc.get("reminderAt")?.toMillis() ?? null,
       reminderSentAt: doc.get("reminderSentAt")?.toMillis() ?? null,
+      reminderResult: doc.get("reminderResult") ?? null,
+      reminderCount: doc.get("reminderCount") ?? null,
+      initialCount: doc.get("initialCount") ?? null,
+      initialSent: doc.get("initialSent") ?? null,
+      initialExpired: doc.get("initialExpired") ?? false,
     } : {}),
     startAt: event.startAt?.toMillis() ?? null,
     title: doc.get("title"),
@@ -573,6 +613,7 @@ async function managePoll(
       title, deadline: Timestamp.fromMillis(deadline),
       audience, questions, createdAt: stamp(),
       pendingDelivery: targets.map((a) => notificationId(eventId, id, a.uid)),
+      initialCount: targets.length, initialSent: 0,
     });
     return delivery(targets);
   }
@@ -630,10 +671,23 @@ async function managePoll(
       return {ok: true};
     }
     if (typeof at !== "number" || !Number.isSafeInteger(at) ||
-        at <= Date.now() || at >= poll.deadline.toMillis()) return invalid();
+        at <= Date.now()) return invalid();
+    if (at + reminderInterval >= poll.deadline.toMillis()) {
+      throw new HttpsError(
+        "invalid-argument", "回答期限の15分より前に通知を予約してください。",
+      );
+    }
     const scheduledAt = Timestamp.fromMillis(at);
-    tx.update(ref, {reminderAt: scheduledAt});
-    tx.set(job, {eventId, pollId: id, scheduledAt});
+    tx.update(ref, {
+      reminderAt: scheduledAt,
+      reminderResult: FieldValue.delete(),
+      reminderCount: FieldValue.delete(),
+      reminderSentAt: FieldValue.delete(),
+    });
+    tx.set(job, {
+      eventId, pollId: id, scheduledAt, plannedAt: scheduledAt,
+      reservation: randomUUID(),
+    });
     return {ok: true};
   }
   if (
@@ -674,59 +728,108 @@ async function managePoll(
 
 const tokyoDay = (ms: number) =>
   new Date(ms + 9 * 3600_000).toISOString().slice(0, 10);
+const reminderInterval = 15 * 60_000;
 const reminderJob = (eventId: string, pollId: string) =>
   db.doc("pollReminderJobs/" + notificationId(eventId, pollId, "schedule"));
 
 export const runPollReminders = async (now = Timestamp.now()) => {
-  // Failed jobs remain queued. The writes use the same IDs as manual reminders.
-  const due = await db.collection("pollReminderJobs")
-    .where("scheduledAt", "<=", now).orderBy("scheduledAt").limit(25).get();
-  for (const job of due.docs) {
-    const {eventId, pollId, scheduledAt} = job.data();
-    const ref = db.doc(`events/${eventId}/polls/${pollId}`);
-    try {
-      const result = await db.runTransaction(async (tx) => {
-        const [queued, poll, event] = await Promise.all([
-          tx.get(job.ref), tx.get(ref), readLiveEvent(tx, eventId, "published"),
-        ]);
-        if (!queued.get("scheduledAt")?.isEqual(scheduledAt)) return null;
-        if (!poll.exists || poll.get("deadline").toMillis() <= now.toMillis()) {
-          tx.delete(job.ref);
-          return null;
-        }
-        const nextAttempt = Timestamp.fromMillis(now.toMillis() + 15 * 60000);
-        // Move waiting jobs behind other due jobs. Compare the original
-        // reminder time on the poll during delivery.
-        if (!event || poll.get("pendingDelivery")) {
-          tx.update(job.ref, {scheduledAt: nextAttempt});
-          return null;
-        }
-        const recipients = (await roster(tx, eventId)).map((app) => app.uid);
-        return {
-          eventId, pollId, ownerId: event.get("createdBy") as string,
-          day: tokyoDay(now.toMillis()), recipients,
-          plannedAt: poll.get("reminderAt") as Timestamp,
-        };
-      });
-      if (!result?.plannedAt) continue;
-      await deliverPoll(result);
-      await db.runTransaction(async (tx) => {
-        const [queued, poll] = await Promise.all([
-          tx.get(job.ref), tx.get(ref),
-        ]);
-        if (queued.get("scheduledAt")?.isEqual(scheduledAt) &&
-            poll.get("reminderAt")?.isEqual(result.plannedAt)) {
-          tx.update(ref, {
-            reminderAt: FieldValue.delete(),
-            reminderSentAt: stamp(),
-          });
-          tx.delete(job.ref);
-        }
-      });
-    } catch (error) {
-      // Other events must still be processed if a single event fails.
-      console.error("Poll reminder failed", job.id, error);
+  const startedAt = Date.now();
+  const due = db.collection("pollReminderJobs")
+    .where("scheduledAt", "<=", now).orderBy("scheduledAt");
+  let cursor: FirebaseFirestore.QueryDocumentSnapshot | undefined;
+  while (Date.now() - startedAt < 420_000) {
+    const page = await (cursor ? due.startAfter(cursor) : due).limit(25).get();
+    if (page.empty) break;
+    cursor = page.docs[page.size - 1];
+    for (const job of page.docs) {
+      if (Date.now() - startedAt >= 420_000) return;
+      await processPollReminder(job, now);
     }
+    if (page.size < 25) break;
+  }
+};
+
+const processPollReminder = async (
+  job: FirebaseFirestore.QueryDocumentSnapshot, now: Timestamp,
+) => {
+  const {eventId, pollId, scheduledAt, reservation} = job.data();
+  const ref = db.doc(`events/${eventId}/polls/${pollId}`);
+  const nextAttempt = Timestamp.fromMillis(now.toMillis() + reminderInterval);
+  try {
+    const result = await db.runTransaction(async (tx) => {
+      const [queued, poll, event] = await Promise.all([
+        tx.get(job.ref), tx.get(ref), readLiveEvent(tx, eventId, "published"),
+      ]);
+      if (queued.get("reservation") !== reservation ||
+          !queued.get("scheduledAt")?.isEqual(scheduledAt)) return null;
+      if (!poll.exists || !poll.get("reminderAt")) {
+        tx.delete(job.ref);
+        return null;
+      }
+      if (poll.get("deadline").toMillis() <=
+          Math.max(now.toMillis(), Date.now())) {
+        tx.update(ref, {
+          reminderAt: FieldValue.delete(),
+          reminderResult: "expired",
+          reminderCount: queued.get("sent") ?? 0,
+        });
+        tx.delete(job.ref);
+        return null;
+      }
+      if (!event || poll.get("pendingDelivery")) {
+        tx.update(job.ref, {
+          scheduledAt: nextAttempt, plannedAt: poll.get("reminderAt"),
+        });
+        return null;
+      }
+      const recipients = (await roster(tx, eventId)).map((app) => app.uid);
+      tx.update(job.ref, {
+        scheduledAt: nextAttempt, plannedAt: poll.get("reminderAt"),
+      });
+      return {
+        eventId, pollId, ownerId: event.get("createdBy") as string,
+        day: tokyoDay(now.toMillis()), recipients, reservation,
+        plannedAt: poll.get("reminderAt") as Timestamp,
+      };
+    });
+    if (!result) return;
+    await deliverPoll(result);
+    await db.runTransaction(async (tx) => {
+      const [queued, poll] = await Promise.all([tx.get(job.ref), tx.get(ref)]);
+      if (queued.get("reservation") === reservation &&
+          queued.get("scheduledAt")?.isEqual(nextAttempt) &&
+          poll.get("reminderAt")?.isEqual(result.plannedAt)) {
+        const expired = poll.get("deadline").toMillis() <= Date.now();
+        tx.update(ref, {
+          reminderAt: FieldValue.delete(),
+          reminderSentAt: expired ? FieldValue.delete() : stamp(),
+          reminderResult: expired ? "expired" : "processed",
+          reminderCount: queued.get("sent") ?? 0,
+        });
+        tx.delete(job.ref);
+      }
+    });
+  } catch (error) {
+    console.error("Poll reminder failed", job.id, error);
+    await db.runTransaction(async (tx) => {
+      const [queued, poll] = await Promise.all([tx.get(job.ref), tx.get(ref)]);
+      if (!poll.exists || !queued.exists ||
+          queued.get("reservation") !== reservation ||
+          !poll.get("reminderAt")?.isEqual(job.get("plannedAt") ?? scheduledAt)
+      ) {
+        return;
+      }
+      if (!queued.get("scheduledAt")?.isEqual(scheduledAt) &&
+          !queued.get("scheduledAt")?.isEqual(nextAttempt)) return;
+      tx.update(job.ref, {
+        scheduledAt: nextAttempt,
+        plannedAt: poll.get("reminderAt"),
+        attempts: FieldValue.increment(1),
+      });
+      tx.update(ref, {reminderResult: "retrying"});
+    }).catch((retryError) => {
+      console.error("Poll reminder retry update failed", job.id, retryError);
+    });
   }
 };
 
@@ -742,10 +845,11 @@ export const sendPollReminders = onSchedule(
 // A failed call can resume the same poll. Each batch re-reads current
 // eligibility, responses and deterministic notification IDs before writing.
 const deliverPoll = async ({
-  eventId, pollId, ownerId, day, recipients, plannedAt,
+  eventId, pollId, ownerId, day, recipients, plannedAt, reservation,
 }: {
   eventId: string; pollId: string; ownerId: string;
-  day: string; recipients: string[]; plannedAt?: Timestamp;
+  day: string; recipients: string[];
+  plannedAt?: Timestamp; reservation?: string;
 }) => {
   const poll = db.doc(`events/${eventId}/polls/${pollId}`);
   let sent = 0;
@@ -759,9 +863,17 @@ const deliverPoll = async ({
       if (!current.exists || current.get("deadline").toMillis() <= Date.now()) {
         return 0;
       }
-      if (plannedAt && !current.get("reminderAt")?.isEqual(plannedAt)) return 0;
-      const paths = ids.map((uid) => db.doc("notifications/" + (day ?
-        "poll_reminder_" + notificationId(eventId, pollId, uid, day) :
+      const job = reminderJob(eventId, pollId);
+      const queued = plannedAt ? await tx.get(job) : null;
+      if (plannedAt && (!current.get("reminderAt")?.isEqual(plannedAt) ||
+          !queued?.exists || queued.get("reservation") !== reservation)) {
+        return 0;
+      }
+      const processed = new Set<string>(queued?.get("processed") ?? []);
+      const recipientKeys = ids.map((uid) => notificationId(uid));
+      const dedupDay = plannedAt ? tokyoDay(Date.now()) : day;
+      const paths = ids.map((uid) => db.doc("notifications/" + (dedupDay ?
+        "poll_reminder_" + notificationId(eventId, pollId, uid, dedupDay) :
         "poll_" + notificationId(eventId, pollId, uid))));
       const [apps, previous, answers] = await Promise.all([
         tx.getAll(...ids.map((id) =>
@@ -769,14 +881,17 @@ const deliverPoll = async ({
         tx.getAll(...paths),
         tx.getAll(...ids.map((id) => poll.collection("pollResponses").doc(id))),
       ]);
+      const completed: string[] = [];
       let count = 0;
       const statuses = current.get("audience") === "confirmed" ?
         ["confirmed", "attended"] : countsAsApplicant;
       ids.forEach((uid, i) => {
-        if (previous[i].exists || answers[i].exists ||
+        if (processed.has(recipientKeys[i]) || answers[i].exists ||
           apps[i].get("studentId") !== uid ||
           apps[i].get("eventId") !== eventId ||
           !statuses.includes(apps[i].get("status"))) return;
+        if (queued) completed.push(recipientKeys[i]);
+        if (previous[i].exists) return;
         tx.create(paths[i], {
           recipientId: uid, targetId: eventId, targetType: "event_poll",
           noticeId: pollId, type: "event_poll",
@@ -786,9 +901,27 @@ const deliverPoll = async ({
         });
         count++;
       });
+      if (completed.length) {
+        tx.update(job, {
+          processed: FieldValue.arrayUnion(...completed),
+          sent: FieldValue.increment(count),
+        });
+      }
+      if (!day && count && current.get("initialCount") != null) {
+        tx.update(poll, {initialSent: FieldValue.increment(count)});
+      }
       return count;
     });
   }
-  if (!day) await poll.update({pendingDelivery: FieldValue.delete()});
+  if (!day) {
+    await db.runTransaction(async (tx) => {
+      const current = await tx.get(poll);
+      if (!current.get("pendingDelivery")) return;
+      tx.update(poll, {
+        pendingDelivery: FieldValue.delete(),
+        initialExpired: current.get("deadline").toMillis() <= Date.now(),
+      });
+    });
+  }
   return sent;
 };

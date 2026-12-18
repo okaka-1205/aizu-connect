@@ -211,12 +211,26 @@ export function OrganizationDashboard({
   const [bulkBusy,setBulkBusy]=useState(false);
   const [eventCancellationTarget, setEventCancellationTarget] =
     useState<AizuEvent | null>(null);
-  const [checkInCode, setCheckInCode] = useState("");
-  const [eventReportSummary, setEventReportSummary] = useState("");
-  const [eventReportFiles, setEventReportFiles] = useState<File[]>([]);
-  const [eventReportRightsConfirmed, setEventReportRightsConfirmed] =
-    useState(false);
-  const [isSavingEventReport, setIsSavingEventReport] = useState(false);
+  const [checkIn, setCheckIn] = useState<{eventId: string; code?: string; error?: boolean}>();
+  const [checkInAttempt, retryCheckIn] = useState(0);
+  const currentCheckIn = checkIn?.eventId === selectedEventId ? checkIn : undefined;
+  const checkInCode = currentCheckIn?.code ?? "";
+  const [reportDrafts, setReportDrafts] = useState<Record<string, {
+    summary: string; files: File[]; confirmed: boolean;
+  }>>({});
+  const reportDraft = reportDrafts[selectedEventId ?? ""];
+  const {summary: eventReportSummary = "", files: eventReportFiles = [],
+    confirmed: eventReportRightsConfirmed = false} = reportDraft ?? {};
+  const [savingReportId, setSavingReportId] = useState<string>();
+  const isSavingEventReport = savingReportId === selectedEventId;
+  const updateReport = (edit: Partial<NonNullable<typeof reportDraft>>) => {
+    if (!selectedEventId) return;
+    setReportDrafts(drafts => ({
+      ...drafts,
+      [selectedEventId]: {summary: "", files: [], ...drafts[selectedEventId],
+        confirmed: false, ...edit},
+    }));
+  };
   const [pendingApplicationUpdate, setPendingApplicationUpdate] = useState<{
     application: EventApplication;
     status: "rejected" | "absent";
@@ -225,7 +239,13 @@ export function OrganizationDashboard({
   const organizationName = appUser.organizationName || appUser.displayName;
   const selectedEvent = events.find((event) => event.id === selectedEventId);
   const [answersQueueOpen, setAnswersQueueOpen] = useState(false);
-  const [overviewPoll, setOverviewPoll] = useState("");
+  const [overviewPoll, setOverviewPoll] = useState<{id: string}>();
+  const [overviewPollVisit, setOverviewPollVisit] = useState(0);
+  const openOverviewPoll = (id: string) => {
+    setOverviewPoll({id});
+    setOverviewPollVisit(n => n + 1);
+    setManagementSection("answers");
+  };
   type OrganizerPoll = {
     id: string; title: string; deadline: number; answered: number; total: number;
     eventId: string; eventTitle: string;
@@ -233,8 +253,10 @@ export function OrganizationDashboard({
   const [workload, setWorkload] = useState<{
     scope: string; polls: OrganizerPoll[]; errors: number;
   }>();
+  const [workloadLimit, setWorkloadLimit] = useState(10);
+  const publishedWorkloadEvents = events.filter(event => event.status === "published");
   const workloadEvents = activeView === "home" && answersQueueOpen
-    ? events.filter((event) => event.status === "published").slice(0, 10)
+    ? publishedWorkloadEvents.slice(0, workloadLimit)
     : activeView === "participants" && managementSection === "overview" &&
       selectedEvent?.status === "published" ? [selectedEvent] : [];
   const workloadScope = JSON.stringify(workloadEvents.map(({id, title}) => ({id, title})));
@@ -244,12 +266,18 @@ export function OrganizationDashboard({
       const scope = JSON.parse(workloadScope) as { id: string; title: string }[];
       if (!scope.length) return;
       const loadPolls = httpsCallable<
-        {action: string; eventId: string},
-        Array<Omit<OrganizerPoll, "eventId" | "eventTitle">>
+        {action: string; eventId: string; after?: string},
+        {items: Array<Omit<OrganizerPoll, "eventId" | "eventTitle">>; next: string | null}
       >(functions, "eventQuestionnaires");
       const result = await Promise.allSettled(scope.map(async (event) => {
-        const {data} = await loadPolls({action: "pollWorkload", eventId: event.id});
-        return data.map(poll => ({...poll, eventId: event.id, eventTitle: event.title}));
+        const polls: OrganizerPoll[] = [];
+        let after: string | undefined;
+        do {
+          const {data} = await loadPolls({action: "pollWorkloadPage", eventId: event.id, ...(after ? {after} : {})});
+          polls.push(...data.items.map(poll => ({...poll, eventId: event.id, eventTitle: event.title})));
+          after = data.next ?? undefined;
+        } while (current && after);
+        return polls;
       }));
       if (!current) return;
       const polls = result.flatMap(item => item.status === "fulfilled" ? item.value : []);
@@ -276,9 +304,12 @@ export function OrganizationDashboard({
       window.removeEventListener("focus", update);
     };
   }, [selectedEventId]);
+  const startMillis = selectedEvent?.startAt ? timestampMillis(selectedEvent.startAt) : NaN;
+  const endMillis = selectedEvent?.endAt ? timestampMillis(selectedEvent.endAt) : undefined;
+  const checkInCutoff = Math.max(startMillis, endMillis ?? startMillis + 12 * 3600000) + 24 * 3600000;
   const phaseAction = selectedEvent?.status !== "published"
     ? undefined
-    : selectedEvent.endAt && timestampMillis(selectedEvent.endAt) <= managementTime
+    : (endMillis ?? checkInCutoff) <= managementTime
       ? {section: "report", label: "活動報告を作成"}
       : selectedEvent.startAt && timestampMillis(selectedEvent.startAt) <= managementTime
         ? {section: "checkin", label: "受付を開く"}
@@ -544,18 +575,21 @@ export function OrganizationDashboard({
 
   useEffect(() => {
     setSelectedApplicantIds([]);
-    if (!selectedEventId) {
-      setCheckInCode("");
-      return;
-    }
-    void getDoc(doc(db, "eventCheckIns", selectedEventId))
-      .then((snapshot) =>
-        setCheckInCode(
-          snapshot.exists() ? String(snapshot.data().code ?? "") : "",
-        ),
-      )
-      .catch(() => setCheckInCode(""));
   }, [selectedEventId]);
+
+  useEffect(() => {
+    if (!selectedEventId) return;
+    let active = true;
+    setCheckIn(undefined);
+    void getDoc(doc(db, "eventCheckIns", selectedEventId))
+      .then(snapshot => {
+        if (active) setCheckIn({eventId: selectedEventId, code: String(snapshot.data()?.code ?? "")});
+      })
+      .catch(() => {
+        if (active) setCheckIn({eventId: selectedEventId, error: true});
+      });
+    return () => {active = false;};
+  }, [selectedEventId, checkInAttempt]);
 
   const sendOrganizationMessage = async () => {
     if (!appUser) return;
@@ -737,11 +771,12 @@ export function OrganizationDashboard({
   const publishEventReport = async () => {
     if (
       !selectedEvent ||
+      savingReportId ||
       !eventReportSummary.trim() ||
       !eventReportRightsConfirmed
     )
       return;
-    setIsSavingEventReport(true);
+    setSavingReportId(selectedEvent.id);
     try {
       const imageUrls = await Promise.all(
         eventReportFiles
@@ -765,20 +800,25 @@ export function OrganizationDashboard({
         status: "published",
         rightsConfirmed: true,
       });
-      setEventReportSummary("");
-      setEventReportFiles([]);
-      setEventReportRightsConfirmed(false);
+      setReportDrafts(drafts => {
+        if (drafts[selectedEvent.id] !== reportDraft) return drafts;
+        const next = {...drafts};
+        delete next[selectedEvent.id];
+        return next;
+      });
       setNotice("活動報告を公開しました。", "success");
     } catch (error) {
       setNotice(getFirebaseErrorMessage(error), "error");
     } finally {
-      setIsSavingEventReport(false);
+      setSavingReportId(undefined);
     }
   };
 
   const selectManagedEvent = (eventId: string) => {
     setManagementSection("participants");
-    setOverviewPoll("");
+    setOverviewPoll(undefined);
+    setApplicantStatusFilter("all");
+    setApplicantSearch("");
     setSelectedEventId(eventId);
     showOrganizationView("participants");
   };
@@ -852,16 +892,15 @@ export function OrganizationDashboard({
               pendingApplications.total === 0 ? <p>承認待ちの申請はありません。</p> :
               <ul>{pendingApplications.byEvent.map(({id, title, count}) => (
                 <li key={id}><button type="button" onClick={() => {
-                  setApplicantStatusFilter("pending");
-                  setApplicantSearch("");
                   selectManagedEvent(id);
+                  setApplicantStatusFilter("pending");
                 }}>{events.find(event => event.id === id)?.title ?? title} · {count}人</button></li>
               ))}</ul>
             )}
           </details>
           <details className="event-tool" onToggle={(e) => setAnswersQueueOpen(e.currentTarget.open)}>
             <summary>追加アンケートの未回答を確認</summary>
-            <p>一覧の公開中イベントを先頭10件まで表示します。</p>
+            <p>公開中のイベントを{workloadEvents.length}件集計しています。</p>
             {workloadEvents.length === 0 && <p>確認できる公開中イベントはありません。</p>}
             {workloadEvents.length > 0 && !relevantWorkload && <p>集計中…</p>}
             {Boolean(relevantWorkload?.errors) && <p role="alert">一部の回答状況を取得できませんでした。</p>}
@@ -871,18 +910,31 @@ export function OrganizationDashboard({
             {relevantWorkload?.polls.filter(poll => poll.answered < poll.total).map(poll => (
               <button key={`${poll.eventId}:${poll.id}`} type="button" onClick={() => {
                 selectManagedEvent(poll.eventId);
-                setOverviewPoll(poll.id);
-                setManagementSection("answers");
+                openOverviewPoll(poll.id);
               }}>{poll.eventTitle} · {poll.title} · 未回答 {poll.total - poll.answered}人</button>
             ))}
+            {(publishedWorkloadEvents.length > workloadLimit || hasMoreManagedEvents) &&
+              <button type="button" onClick={() => {
+                setWorkloadLimit(n => n + 10);
+                if (hasMoreManagedEvents) setEventQueryLimit(n => n + 50);
+              }}>他のイベントの未回答を確認</button>}
           </details>
           <details className="event-tool">
             <summary>はじめてのイベント運営</summary>
+            {events.length === 0 ? <p>企画を作成するところから始めましょう。</p> :
+              publishedWorkloadEvents.length === 0 ? <p>公開前の企画は、イベント一覧で審査状況を確認できます。</p> :
+              <p>{typeof pendingTotal === "number" && pendingTotal > 0
+                ? `参加承認待ちが${pendingTotal}件あります。企画を選んで確認してください。`
+                : "公開中の企画は、募集リンクの共有や開催前の連絡に進めます。"}</p>}
             <ol>
               <li><button type="button" onClick={() => showOrganizationView("create")}>日時と申込内容を入力し、企画を申請</button></li>
               <li><button type="button" onClick={() => showOrganizationView("events")}>公開後、イベント一覧から募集リンクを共有</button></li>
-              <li><button type="button" onClick={() => showOrganizationView("participants")}>参加申請の承認と当日の受付</button></li>
-              <li><button type="button" onClick={openManagedMessages}>全体チャットで参加者に連絡</button></li>
+              <li><button type="button" onClick={() => showOrganizationView("participants")}>参加申請を承認</button></li>
+              <li><button type="button" onClick={openManagedMessages}>開催前に参加者へ連絡</button></li>
+              <li><button type="button" onClick={() => {
+                showOrganizationView("participants");
+                setManagementSection("checkin");
+              }}>当日のQR受付と出欠管理</button></li>
             </ol>
           </details>
           <details className="event-tool" onToggle={event => {
@@ -1193,7 +1245,11 @@ export function OrganizationDashboard({
                 <button
                   type="button"
                   key={event.id}
-                  onClick={() => selectManagedEvent(event.id)}
+                  onClick={() => {
+                    const section = managementSection;
+                    selectManagedEvent(event.id);
+                    if (section === "checkin") setManagementSection(section);
+                  }}
                 >
                   <span>
                     <strong>{event.title}</strong>
@@ -1212,8 +1268,9 @@ export function OrganizationDashboard({
         <section className="role-card applicant-card">
           <div className="role-card-head">
             <div>
-              <p className="eyebrow">申込者</p>
-              <h2>参加者一覧</h2>
+              <p className="eyebrow">イベント管理</p>
+              <h2>{{overview: "概要", participants: "参加者一覧", contact: "参加者への連絡",
+                answers: "追加アンケートと回答", checkin: "当日の受付", report: "活動報告"}[managementSection]}</h2>
               {selectedEvent && <small>{selectedEvent.title}</small>}
             </div>
             <div className="row-actions">
@@ -1224,7 +1281,7 @@ export function OrganizationDashboard({
               >
                 イベントを変更
               </button>
-              {selectedEvent && <ParticipantReport key={selectedEvent.id} event={selectedEvent} applications={applications}
+              {selectedEvent && managementSection === "participants" && <ParticipantReport key={selectedEvent.id} event={selectedEvent} applications={applications}
                 filtered={filteredApplications} filterLabel={applicantFilterLabel} ready={Array.isArray(applicantData)} setNotice={setNotice} />}
               {selectedEvent?.status === "revision_required" && (
                 <button
@@ -1270,10 +1327,11 @@ export function OrganizationDashboard({
                 <p>{selectedEvent.startAtLabel} · {selectedEvent.location}</p>
                 <p>参加確定 {applicantMetrics.confirmed}人 · 確認待ち {applicantMetrics.pending}人</p>
                 <p>定員 {selectedEvent.capacity ?? "未設定"} · {selectedEvent.status === "published" ? "公開中" : "公開前・公開停止"}</p>
+                {selectedEvent.status === "published" && !relevantWorkload && <p role="status">回答状況を集計中です。</p>}
+                {!!relevantWorkload?.errors && <p role="alert">回答状況を取得できませんでした。</p>}
                 {relevantWorkload?.polls.map(poll => (
                   <button key={poll.id} type="button" onClick={() => {
-                    setOverviewPoll(poll.id);
-                    setManagementSection("answers");
+                    openOverviewPoll(poll.id);
                   }}>{poll.title} · 回答 {poll.answered}/{poll.total}人</button>
                 ))}
                 <RecruitmentLink event={selectedEvent}/>
@@ -1282,6 +1340,8 @@ export function OrganizationDashboard({
             )}
           </div>
           <div hidden={managementSection !== "checkin"}>
+          {selectedEvent?.status !== "published" && <p>公開中のイベントでQR・コード受付を利用できます。</p>}
+          {Number.isFinite(checkInCutoff) && <p>QR・コード受付（日本時間） {new Date(startMillis - 3 * 3600000).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})} 〜 {new Date(checkInCutoff).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})}</p>}
           {checkInCode && (
             <div className="check-in-panel">
               {selectedEventId && (
@@ -1303,7 +1363,9 @@ export function OrganizationDashboard({
               </button>
             </div>
           )}
-            {!checkInCode && <p>このイベントの受付コードはまだありません。</p>}
+            {!currentCheckIn && <p role="status">受付コードを読み込んでいます。</p>}
+            {currentCheckIn?.error && <p role="alert">受付コードを取得できませんでした。 <button type="button" onClick={() => retryCheckIn(n => n + 1)}>再試行</button></p>}
+            {currentCheckIn?.code === "" && <p>このイベントの受付コードはまだありません。</p>}
             <button type="button" onClick={() => setManagementSection("participants")}>参加者の出欠を管理</button>
           </div>
           <div hidden={managementSection !== "participants"}>
@@ -1629,7 +1691,7 @@ export function OrganizationDashboard({
           {selectedEvent&&<EventSeries key={"series:" + selectedEvent.id} event={selectedEvent}/>}
           </div>
           <div hidden={managementSection !== "answers"}>
-          {selectedEvent?.status==="published"&&<EventQuestionnaires key={"questionnaires:" + selectedEvent.id} eventId={selectedEvent.id} owner previous={events} selectedId={overviewPoll || undefined}/>}
+          {selectedEvent?.status==="published"&&<EventQuestionnaires key={"questionnaires:" + selectedEvent.id} eventId={selectedEvent.id} owner previous={events} selectedId={overviewPoll?.id} selectionVisit={overviewPollVisit}/>}
           {selectedEvent && (
             <EventSurveyResults
               key={"survey:" + selectedEvent.id}
@@ -1639,7 +1701,7 @@ export function OrganizationDashboard({
           </div>
           <div hidden={managementSection !== "report"}>
           {selectedEvent && (
-            <div className="event-report-editor">
+            <fieldset className="event-report-editor" key={selectedEvent.id} disabled={isSavingEventReport}>
               <h3>イベント終了後の活動報告</h3>
               <label className="event-report-field">
                 <span>当日の様子、成果、参加者へのお礼など</span>
@@ -1649,7 +1711,7 @@ export function OrganizationDashboard({
                   placeholder="活動報告を入力してください"
                   value={eventReportSummary}
                   onChange={(event) =>
-                    setEventReportSummary(event.target.value)
+                    updateReport({summary: event.target.value})
                   }
                 />
               </label>
@@ -1661,9 +1723,7 @@ export function OrganizationDashboard({
                   multiple
                   aria-label="活動報告の写真"
                   onChange={(event) =>
-                    setEventReportFiles(
-                      Array.from(event.target.files ?? []).slice(0, 4),
-                    )
+                    updateReport({files: Array.from(event.target.files ?? []).slice(0, 4)})
                   }
                 />
                 {eventReportFiles.length > 0 && (
@@ -1675,11 +1735,7 @@ export function OrganizationDashboard({
                           type="button"
                           aria-label={`${file.name}を選択から外す`}
                           onClick={() =>
-                            setEventReportFiles((current) =>
-                              current.filter(
-                                (_, fileIndex) => fileIndex !== index,
-                              ),
-                            )
+                            updateReport({files: eventReportFiles.filter((_, fileIndex) => fileIndex !== index)})
                           }
                         >
                           <X size={13} />
@@ -1694,7 +1750,7 @@ export function OrganizationDashboard({
                   type="checkbox"
                   checked={eventReportRightsConfirmed}
                   onChange={(event) =>
-                    setEventReportRightsConfirmed(event.target.checked)
+                    updateReport({confirmed: event.target.checked})
                   }
                 />
                 <span>
@@ -1705,7 +1761,7 @@ export function OrganizationDashboard({
                 className="primary-action"
                 type="button"
                 disabled={
-                  isSavingEventReport ||
+                  Boolean(savingReportId) ||
                   !eventReportSummary.trim() ||
                   !eventReportRightsConfirmed
                 }
@@ -1714,7 +1770,7 @@ export function OrganizationDashboard({
                 {isSavingEventReport && <Loader2 size={14} className="spin" />}
                 活動報告を公開
               </button>
-            </div>
+            </fieldset>
           )}
           </div>
         </section>

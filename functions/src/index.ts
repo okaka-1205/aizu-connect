@@ -531,7 +531,8 @@ export const submitApplication = onCall(
               JSON.stringify(old.questionOptions ?? []) ===
                 JSON.stringify(current.questionOptions) :
               current.questionType !== "select") &&
-            (!old.containsSensitiveInfo || current.containsSensitiveInfo)) {
+            (!old.containsSensitiveInfo || current.containsSensitiveInfo ||
+              old.value === current.value)) {
             continue;
           }
           const key = JSON.stringify([

@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { functions } from "../../lib/firebase";
 import { getFirebaseErrorMessage } from "../../lib/appLogic";
 import { useDialogAccessibility } from "../../hooks/useDialogAccessibility";
+import { registrationNumber } from "../organization/organizationDashboardLogic";
 import "../../styles/event-tools.css";
 
 type ContactRequest = Record<string, unknown>;
@@ -34,10 +35,10 @@ type Notices = {
     applicants: { count: number; token: string };
   };
 };
-type Thread = { id: string; name: string; resolved: boolean };
+type Thread = { id: string; name: string; resolved: boolean; updatedAt?: number | null };
 type InquiryCursor = { seconds: number; nanoseconds: number; id: string };
 type InquiryPage = { threads: Thread[]; next: InquiryCursor | null };
-type Reply = { id: string; text: string; fromOrganizer: boolean };
+type Reply = { id: string; text: string; fromOrganizer: boolean; createdAt: number | null };
 
 export function EventContacts({
   eventId,
@@ -71,7 +72,8 @@ export function EventContacts({
   const [cursor, setCursor] = useState<InquiryCursor | null>(null);
   const [nextInquiry, setNextInquiry] = useState<InquiryCursor | null>(null);
   const [loadingThreads, setLoadingThreads] = useState(false);
-  type MessagePage = {title:string;startAt:number|null;replies:Reply[];next:string|null;focus:Reply|null};
+  type MessagePage = {title:string;startAt:number|null;replies:Reply[];next:string|null;focus:Reply|null;thread:Thread|null};
+  const focusReply = useRef<HTMLElement>(null);
   const [context, setContext] = useState<MessagePage>();
   const [older, setOlder] = useState<string | null>(null);
   const [replies, setReplies] = useState<Reply[]>([]);
@@ -94,7 +96,7 @@ export function EventContacts({
     let current = true;
     setError("");
     if (view === "notices") {
-      void call<Notices>({ eventId, action: "list", noticeId })
+      void call<Notices>({ eventId, action: "list", noticeId, personal: !manager })
         .then((value) => {
           if (current) setResult(value);
         })
@@ -111,6 +113,7 @@ export function EventContacts({
         }).then((page) => {
           if (!current) return;
           setContext(page);
+          if (page.thread) setSelectedThread(page.thread);
           setReplies(page.replies);
           setOlder(page.next);
           if (focus && !page.focus) setError("通知のメッセージは見つかりませんでした。");
@@ -156,6 +159,17 @@ export function EventContacts({
     });
     return () => { active = false; };
   }, [cursor, eventId, inquirySearch, manager, thread, unresolved, version, view]);
+  useEffect(() => {
+    if (!context?.focus) return;
+    focusReply.current?.scrollIntoView({block: "center"});
+    focusReply.current?.focus({preventScroll: true});
+  }, [context?.focus]);
+
+  const canDiscardDraft = () => (!body.trim() && !file) ||
+    window.confirm("入力中の本文・添付を破棄しますか？");
+  const threadLabel = (row: Thread) =>
+    `${row.name}（識別番号 ${registrationNumber(eventId, row.id)}${row.resolved ? "・対応済み" : ""}）${row.updatedAt ? " " + new Date(row.updatedAt).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"}) : ""}`;
+
   const run = async (fn: () => Promise<void>, update = true) => {
     setPending(true);
     setError("");
@@ -238,8 +252,9 @@ export function EventContacts({
             disabled={pending}
             aria-pressed={view === "notices"}
             onClick={() => {
-              if (view === "notices") return;
+              if (view === "notices" || !canDiscardDraft()) return;
               setBody("");
+              setFile(null);
               setView("notices");
             }}
           >
@@ -250,7 +265,7 @@ export function EventContacts({
             disabled={pending}
             aria-pressed={view === "inquiries"}
             onClick={() => {
-              if (view === "inquiries") return;
+              if (view === "inquiries" || !canDiscardDraft()) return;
               setBody("");
               setFile(null);
               setView("inquiries");
@@ -460,6 +475,7 @@ export function EventContacts({
                     value={thread}
                     disabled={pending}
                     onChange={(e) => {
+                      if (!canDiscardDraft()) return;
                       setContext(undefined);
                       setOlder(null);
                       setReplies([]);
@@ -470,12 +486,11 @@ export function EventContacts({
                   >
                     <option value="">問い合わせを選ぶ</option>
                     {thread && !threads.some((row) => row.id === thread) && (
-                      <option value={thread}>{selectedThread?.name ?? "通知の問い合わせ"}（表示中）</option>
+                      <option value={thread}>{selectedThread?.id === thread ? threadLabel(selectedThread) : "通知の問い合わせ"}（表示中）</option>
                     )}
                     {threads.map((row) => (
                       <option value={row.id} key={row.id}>
-                        {row.name}
-                        {row.resolved ? "（対応済み）" : ""}
+                        {threadLabel(row)}
                       </option>
                     ))}
                   </select>
@@ -510,10 +525,15 @@ export function EventContacts({
                   setReplies(rows => [...page.replies, ...rows]);
                   setOlder(page.next);
                 }, false)}>古いメッセージを読み込む</button>}
-                {(context?.focus ? [context.focus,...replies.filter(r => r.id !== context.focus?.id)] : replies).map((reply) => (
-                  <article key={reply.id}>
+                {replies.map((reply) => (
+                  <article key={reply.id} tabIndex={context?.focus?.id === reply.id ? -1 : undefined}
+                    ref={context?.focus?.id === reply.id ? focusReply : undefined}>
                     {context?.focus?.id === reply.id && <small>通知のメッセージ</small>}
-                    <strong>{reply.fromOrganizer ? "主催者" : "相談者"}</strong>
+                    <strong>{reply.fromOrganizer ? "主催者" :
+                      manager && selectedThread?.id === thread ? threadLabel(selectedThread) : "相談者"}</strong>
+                    {reply.createdAt != null && <time dateTime={new Date(reply.createdAt).toISOString()}>
+                      {new Date(reply.createdAt).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})}
+                    </time>}
                     <p className="event-multiline">{reply.text}</p>
                     {reply.fromOrganizer!==manager&&<button type="button" disabled={pending} onClick={()=>{
                       const reason=window.prompt("通報する理由を入力してください。");
@@ -525,7 +545,7 @@ export function EventContacts({
                   </article>
                 ))}
                 {!!replies.length&&<button type="button" disabled={pending} onClick={()=>{
-                  if(window.confirm("相手からの個別連絡をブロックしますか？"))void run(async()=>{
+                  if(window.confirm(manager && selectedThread?.id === thread ? `${threadLabel(selectedThread)}からの連絡をブロックしますか？` : "相手からの個別連絡をブロックしますか？"))void run(async()=>{
                     await action("blockInquiry",{targetId:thread});
                     setFeedback("個別連絡をブロックしました。");
                   },false);
