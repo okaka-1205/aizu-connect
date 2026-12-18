@@ -1231,6 +1231,42 @@ try {
       2,
     );
   });
+  await check("#230 organizer tasks distinguish unread, unanswered and check-in", async () => {
+    const id = "organizer-task-due";
+    await event(id,{status:"published",startAt:Timestamp.fromMillis(Date.now()+600_000)});
+    await write(`eventApplications/${id}_${student}`,application(id,student,"confirmed"));
+    const tasks = (uid,after) => contact(uid,id,"organizationTasks",{after});
+    const base = `events/${id}/contactInquiries/`;
+    const batch = db.batch();
+    for (let i=0;i<31;i++) {
+      batch.set(db.doc(base+"answered-"+i),{
+        awaitingOrganizer:false,resolved:false,updatedAt:Timestamp.now(),
+      });
+    }
+    batch.set(db.doc(base+"legacy"),{
+      name:"Previous inquiry",resolved:false,updatedAt:Timestamp.fromMillis(Date.now()-1000),
+    });
+    batch.set(db.doc(base+"legacy/messages/legacy-first"),{fromOrganizer:false,createdAt:Timestamp.now()});
+    await batch.commit();
+    const first = await tasks(owner);
+    assert.deepEqual(first.waiting,[]);
+    assert.ok(first.next);
+    assert.equal(first.checkInPending,1);
+    const older = await tasks(owner,first.next);
+    assert.equal(older.checkInPending,null);
+    assert.deepEqual(older.waiting.map(thread=>thread.id),["legacy"]);
+    await assert.rejects(tasks(student),{code:"permission-denied"});
+
+    await contact(student,id,"inquirySend",{requestId:"organizer_task_question",text:"Question"});
+    const notifications = await db.collection("notifications").where("targetId","==",id).get();
+    await notifications.docs[0].ref.update({isRead:true});
+    assert.ok((await tasks(owner)).waiting.some(thread=>thread.id === student));
+    await contact(owner,id,"inquirySend",{targetId:student,requestId:"organizer_task_reply",text:"Reply"});
+    assert.ok(!(await tasks(owner)).waiting.some(thread=>thread.id === student));
+    await db.doc(`eventApplications/${id}_${student}`).update({status:"attended"});
+    assert.equal((await tasks(owner)).checkInPending,0);
+  });
+
   await check("#228 history counts created notifications without exposing private content", async () => {
     const id = "delivery-history-event";
     await live(id);
