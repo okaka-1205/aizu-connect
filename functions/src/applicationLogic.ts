@@ -424,25 +424,7 @@ export const normalizeEventPlanInput = (
     !takeaways.every((item) => validText(item, 1, 60)) ||
     !validText(data.organizerDescription, 1, 500) ||
     !validText(data.organizerExperience, 1, 300) ||
-    questions.length > 8 ||
-    !questions.every((question) => {
-      if (!question || typeof question !== "object") return false;
-      const item = question as Record<string, unknown>;
-      const options = Array.isArray(item.options) ? item.options : [];
-      return (
-        validText(item.id, 1, 40) &&
-        validText(item.label, 1, 120) &&
-        ["text", "textarea", "select", "checkbox"].includes(
-          String(item.type),
-        ) &&
-        typeof item.required === "boolean" &&
-        (item.containsSensitiveInfo === undefined ||
-          typeof item.containsSensitiveInfo === "boolean") &&
-        options.length <= 8 &&
-        options.every((option) => validText(option, 1, 80)) &&
-        (item.type !== "select" || options.length >= 2)
-      );
-    })
+    !validApplicationQuestions(questions)
   ) {
     return null;
   }
@@ -495,22 +477,45 @@ export const normalizeEventPlanInput = (
     takeaways: takeaways.map((item) => String(item).trim()),
     organizerDescription: String(data.organizerDescription).trim(),
     organizerExperience: String(data.organizerExperience).trim(),
-    applicationQuestions: questions.map((question) => {
-      const item = question as Record<string, unknown>;
-      return {
-        id: String(item.id),
-        label: String(item.label).trim(),
-        type: item.type as
-          EventPlanInput["applicationQuestions"][number]["type"],
-        required: item.required === true,
-        containsSensitiveInfo: item.containsSensitiveInfo === true,
-        options: Array.isArray(item.options) ?
-          item.options.map((option) => String(option).trim()) :
-          [],
-      };
-    }),
+    applicationQuestions: normalizeApplicationQuestions(questions),
   };
 };
+
+export const validApplicationQuestions = (questions: unknown[]) =>
+  questions.length <= 8 && questions.every((question) => {
+    if (!question || typeof question !== "object") return false;
+    const item = question as Record<string, unknown>;
+    const options = Array.isArray(item.options) ? item.options : [];
+    return (
+      validText(item.id, 1, 40) &&
+      validText(item.label, 1, 120) &&
+      ["text", "textarea", "select", "checkbox"].includes(
+        String(item.type),
+      ) &&
+      typeof item.required === "boolean" &&
+      (item.containsSensitiveInfo === undefined ||
+        typeof item.containsSensitiveInfo === "boolean") &&
+      options.length <= 8 &&
+      options.every((option) => validText(option, 1, 80)) &&
+      (item.type !== "select" || options.length >= 2)
+    );
+  });
+
+export const normalizeApplicationQuestions = (questions: unknown[]) =>
+  questions.map((question) => {
+    const item = question as Record<string, unknown>;
+    return {
+      id: String(item.id),
+      label: String(item.label).trim(),
+      type: item.type as
+        EventPlanInput["applicationQuestions"][number]["type"],
+      required: item.required === true,
+      containsSensitiveInfo: item.containsSensitiveInfo === true,
+      options: Array.isArray(item.options) ?
+        item.options.map((option) => String(option).trim()) :
+        [],
+    };
+  });
 
 type SavedSearchLike = {
   searchText?: string;

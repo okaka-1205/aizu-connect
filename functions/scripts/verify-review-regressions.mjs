@@ -1231,6 +1231,38 @@ try {
       2,
     );
   });
+  await check("#226 organizer templates copy only question schemas", async () => {
+    const call = (uid, kind, data) =>
+      invoke("manageQuestionTemplates",uid,{kind,...data});
+    const a = "review-template-owner";
+    const b = "review-template-other";
+    await user(a,"organization");
+    await user(b,"organization");
+    const app = "application";
+    const question = {id:"q",label:"参加希望",type:"select",required:true,
+      containsSensitiveInfo:true,options:["午前","午後"]};
+    const first = await call(a,app,{action:"save",name:"申込",questions:[
+      {...question,answer:"private",deadline:123},
+    ],roster:["private"]});
+    assert.deepEqual(first.questions,[question]);
+    assert.deepEqual(await call(b,app,{action:"list"}),[]);
+    await assert.rejects(call(b,app,{action:"delete",id:first.id}),{code:"not-found"});
+    await assert.rejects(call(a,"poll",{action:"delete",id:first.id}),{code:"not-found"});
+    await assert.rejects(call(a,app,{action:"save",name:"申込",questions:[question]}),
+      {code:"already-exists"});
+    const renamed = await call(a,app,{
+      action:"save",name:"申込用",id:first.id,questions:[{...question,label:"希望時間"}],
+    });
+    assert.equal(renamed.questions[0].label,"希望時間");
+    assert.equal(first.questions[0].label,"参加希望");
+    const poll = {label:"候補",kind:"dates",options:["1日","2日"]};
+    await call(a,"poll",{action:"save",name:"日程",questions:[poll]});
+    assert.deepEqual((await call(a,"poll",{action:"list"}))[0].questions,[poll]);
+    await call(a,app,{action:"delete",id:first.id});
+    assert.deepEqual(await call(a,app,{action:"list"}),[]);
+    assert.equal((await call(a,"poll",{action:"list"})).length,1);
+  });
+
   await check("#223 transactional email checks verified address and delivery state", async () => {
     const id = "email-notification";
     const uid = "review-event-email-student";
