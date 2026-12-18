@@ -1231,6 +1231,56 @@ try {
       2,
     );
   });
+  await check("#227 imports only currently consenting past attendees", async () => {
+    const id = "past-attendees-destination";
+    const source = "past-attendees-source";
+    const second = "past-attendees-second";
+    const foreign = "past-attendees-foreign";
+    const endAt = Timestamp.fromMillis(Date.now() - 86_400_000);
+    await live(id);
+    await event(source,{status:"published",startAt:endAt});
+    await event(second,{status:"published",startAt:endAt,endAt});
+    await event(foreign,{status:"published",startAt:endAt,createdBy:deputy});
+    await user(deputy);
+    const roster = Array.from({length:105},(_, index) => "alum-" + String(index).padStart(3,"0"));
+    const batch = db.batch();
+    for (const uid of roster) {
+      batch.set(db.doc("users/" + uid),{uid,status:"active",role:"student"});
+      batch.set(db.doc(`users/${uid}/eventInvitationSettings/consent`),{enabled:uid !== roster[4]});
+      batch.set(db.doc(`eventApplications/${source}_${uid}`),{
+        ...application(source,uid,uid === roster[5] ? "confirmed" : "attended"),
+        organizationId:owner,
+      });
+    }
+    batch.set(db.doc(`eventApplications/${second}_${roster[0]}`),{
+      ...application(second,roster[0],"attended"),organizationId:owner,
+    });
+    await batch.commit();
+    const call = (uid, action, data={}) => invoke("eventQuestionnaires",uid,{eventId:id,action,...data});
+    await call(roster[2],"recruitmentUnfollow",{ownerId:owner});
+    const list = (sourceId, after) => call(owner,"recruitmentPastAttendees",{sourceId,after});
+    const first = await list(source);
+    assert.equal(first.sourceId,source);
+    assert.equal(first.excluded,3);
+    const middle = await list(source,first.next);
+    const last = await list(source,middle.next);
+    assert.equal(last.next,null);
+    const candidates = [...first.candidates,...middle.candidates,...last.candidates].map(person => person.id);
+    assert.deepEqual(candidates,roster.filter(uid => ![roster[2],roster[4],roster[5]].includes(uid)));
+    assert.equal((await list(second)).candidates[0].id,roster[0]);
+    await assert.rejects(list(foreign),{code:"permission-denied"});
+    await assert.rejects(list(id),{code:"permission-denied"});
+    await assert.rejects(call(roster[0],"recruitmentPastAttendees",{sourceId:source}),{code:"permission-denied"});
+    await assert.rejects(call(owner,"recruitmentSave",{targets:candidates}),{code:"invalid-argument"});
+    await call(roster[1],"recruitmentUnfollow",{ownerId:owner});
+    await assert.rejects(call(owner,"recruitmentSave",{targets:[roster[0],roster[1]]}),{code:"failed-precondition"});
+    await call(owner,"recruitmentSave",{targets:[roster[0],roster[3]]});
+    await call(roster[3],"recruitmentUnfollow",{ownerId:owner});
+    assert.equal((await call(owner,"recruitmentRemind",{preview:[roster[0],roster[3]]})).sent,1);
+    const notifications = await db.collection("notifications").where("targetId","==",id).get();
+    assert.deepEqual(notifications.docs.map(doc => doc.get("recipientId")),[roster[0]]);
+  });
+
   await check("#226 organizer templates copy only question schemas", async () => {
     const call = (uid, kind, data) =>
       invoke("manageQuestionTemplates",uid,{kind,...data});
