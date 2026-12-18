@@ -1,6 +1,5 @@
 import {createHash, randomUUID} from "node:crypto";
 import {FieldValue, Timestamp} from "firebase-admin/firestore";
-import {defineSecret} from "firebase-functions/params";
 import {onDocumentCreated} from "firebase-functions/v2/firestore";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import {
@@ -9,7 +8,9 @@ import {
 import {adminAuth, db} from "../lib/firebaseAdmin";
 import {readLiveEvent} from "../services/resourceLifecycle";
 
-const emailKey = defineSecret("RESEND_API_KEY");
+// Bind the provider secret only for deployments that opt into email.
+const emailSecrets = process.env.EVENT_EMAIL_FROM &&
+  process.env.FUNCTIONS_EMULATOR !== "true" ? ["RESEND_API_KEY"] : [];
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 const preference = (uid: string) =>
@@ -199,11 +200,13 @@ export async function deliverEventEmail(
 export const dispatchEventEmail = onDocumentCreated({
   document: "notifications/{id}",
   region: "asia-northeast1",
-  secrets: process.env.FUNCTIONS_EMULATOR === "true" ? [] : [emailKey],
+  secrets: emailSecrets,
   retry: true,
 }, async (event) => {
   const from = process.env.EVENT_EMAIL_FROM;
   if (process.env.FUNCTIONS_EMULATOR === "true" || !from || !event.data) return;
+  const key = process.env.RESEND_API_KEY;
+  if (!key) throw new Error("Email transport is not configured");
   const origin = process.env.WEB_PUSH_APP_ORIGIN ??
     "https://aizu-connect-prod.web.app";
   await deliverEventEmail(event.data, origin, async (message) => {
@@ -211,7 +214,7 @@ export const dispatchEventEmail = onDocumentCreated({
       method: "POST",
       signal: AbortSignal.timeout(15000),
       headers: {
-        "Authorization": `Bearer ${emailKey.value()}`,
+        "Authorization": `Bearer ${key}`,
         "Content-Type": "application/json",
         "Idempotency-Key": message.key,
       },
