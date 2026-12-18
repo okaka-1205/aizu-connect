@@ -42,6 +42,9 @@ jobs:
       - run: npm run test:review:emulator
       - run: npm run test:event-operations:emulator
       - run: npm run test:attachments:emulator
+      - name: Measure peak event operations in Firestore Emulator
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: npm run test:event-peak:emulator
 
   browser-e2e:
     # WebKit binaries depend on Ubuntu's system libraries. Keep this version
