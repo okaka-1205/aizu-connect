@@ -8,6 +8,7 @@ export const defaultPushPreferences = {
   important: true,
   pollInitial: false,
   pollReminder: false,
+  inquiryReply: false,
 };
 type Settings = {
   registered: boolean;

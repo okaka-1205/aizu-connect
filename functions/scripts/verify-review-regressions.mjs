@@ -1231,6 +1231,58 @@ try {
       2,
     );
   });
+  await check("#222 inquiry reply push respects account ownership, preferences and blocks", async () => {
+    const id = "inquiry-reply-push";
+    const uid = "review-inquiry-push-student";
+    const otherUid = "review-inquiry-push-other";
+    await user(uid);
+    await user(otherUid);
+    await live(id);
+    await contact(uid, id, "inquirySend", {text:"Question",requestId:"inquiry_push_question"});
+    const reply = async (requestId) => {
+      await contact(owner, id, "inquirySend", {targetId:uid,text:"Private reply",requestId});
+      const rows = await db.collection("notifications").where("targetId","==",id).get();
+      const {createHash} = require("node:crypto");
+      const messageId = createHash("sha256").update(JSON.stringify([owner, requestId])).digest("hex").slice(0,48);
+      return rows.docs.find(row => row.get("inquiryMessageId") === messageId);
+    };
+    const {randomUUID} = require("node:crypto");
+    const deviceId = randomUUID();
+    const token = randomUUID();
+    const prefs = {confirmed:true,cancelled:true,important:true,inquiryReply:true};
+    const configure = (userId, action, args) =>
+      invoke("configureWebPush", userId, {deviceId,action,...args});
+    const {deliverWebPush} = requireFunctions("./lib/callables/pushNotifications.js");
+    const sent = [];
+    const send = async message => { sent.push(message); };
+    await configure(uid,"register",{token,preferences:prefs});
+    const first = await reply("inquiry_push_first_reply");
+    assert.equal(first.get("inquiryReply"), true);
+    await Promise.all([deliverWebPush(first,send),deliverWebPush(first,send)]);
+    assert.equal(sent.length,1);
+    assert.equal(sent[0].data.title,"個別の問い合わせに返信が届きました");
+    assert.equal(new URL(sent[0].data.url).searchParams.get("push"),first.id);
+    assert.doesNotMatch(JSON.stringify(sent[0].data),/Private reply/);
+    const next = await reply("inquiry_push_next_reply");
+    for (const key of [uid + "_" + owner, owner + "_" + uid]) {
+      const block = db.doc("userBlocks/" + key);
+      await block.set({});
+      await deliverWebPush(next,send);
+      await block.delete();
+    }
+    const muted = {...prefs,inquiryReply:false};
+    await configure(uid,"savePreferences",{base:prefs,preferences:muted});
+    await deliverWebPush(next,send);
+    await configure(uid,"savePreferences",{base:muted,preferences:prefs});
+    await configure(otherUid,"register",{token,preferences:prefs});
+    await deliverWebPush(next,send);
+    await configure(uid,"register",{token,preferences:prefs});
+    await db.doc(`events/${id}/contactInquiries/${uid}/messages/${next.get("inquiryMessageId")}`).delete();
+    await deliverWebPush(next,send);
+    assert.equal(sent.length,1);
+    assert.equal((await next.ref.get()).get("isRead"),false);
+  });
+
   await check(
     "#123 #209 navigate inquiry history in both directions from a notification",
     async () => {

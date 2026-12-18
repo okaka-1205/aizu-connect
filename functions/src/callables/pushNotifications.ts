@@ -9,13 +9,15 @@ import {
   verifiedUid,
 } from "../lib/activeCallable";
 import {db} from "../lib/firebaseAdmin";
-import {canReceiveNotice} from "../services/eventContacts";
+import {
+  canReceiveInquiryReplyPush, canReceiveNotice,
+} from "../services/eventContacts";
 
 import {canReceivePollPush} from "./eventQuestionnaires";
 
 const originalKinds = ["confirmed", "cancelled", "important"] as const;
-const pollKinds = ["pollInitial", "pollReminder"] as const;
-const kinds = [...originalKinds, ...pollKinds] as const;
+const optInKinds = ["pollInitial", "pollReminder", "inquiryReply"] as const;
+const kinds = [...originalKinds, ...optInKinds] as const;
 type Kind = (typeof kinds)[number];
 const titles = {
   confirmed: "参加が確定しました",
@@ -23,6 +25,7 @@ const titles = {
   important: "主催者から重要連絡が届きました",
   pollInitial: "イベントの追加アンケートが届きました",
   pollReminder: "未回答のアンケートがあります",
+  inquiryReply: "個別の問い合わせに返信が届きました",
 };
 /**
  * Filters in-app notification types accepted for Web Push.
@@ -38,6 +41,8 @@ export function externalNotificationKind(
     if (item.pollDelivery === "initial") return "pollInitial";
     if (item.pollDelivery === "reminder") return "pollReminder";
   }
+  if (item.type === "event_inquiry" && item.targetType === "event_inquiry" &&
+    item.inquiryReply === true) return "inquiryReply";
   return item.type === "application_updated" &&
     item.applicationStatus === "confirmed" ?
     "confirmed" :
@@ -75,7 +80,7 @@ export const configureWebPush = onCall(activeCallableOptions, (request) => {
     }
     const validPreferences = originalKinds.every(
       (kind) => typeof preferences?.[kind] === "boolean",
-    ) && pollKinds.every((kind) =>
+    ) && optInKinds.every((kind) =>
       preferences?.[kind] === undefined ||
       typeof preferences[kind] === "boolean",
     );
@@ -92,7 +97,7 @@ export const configureWebPush = onCall(activeCallableOptions, (request) => {
       }
       const base = request.data?.base;
       if (!originalKinds.every((kind) => typeof base?.[kind] === "boolean") ||
-        !pollKinds.every((kind) => (preferences[kind] === undefined &&
+        !optInKinds.every((kind) => (preferences[kind] === undefined &&
           base[kind] === undefined) ||
           (typeof preferences[kind] === "boolean" &&
           typeof base[kind] === "boolean"))) {
@@ -220,6 +225,12 @@ export async function deliverWebPush(
         if (!eligible) {
           return null;
         }
+      } else if (kind === "inquiryReply") {
+        const eligible = account.get("role") === "student" &&
+          await canReceiveInquiryReplyPush(
+            tx, item.targetId, item.inquiryMessageId, uid,
+          );
+        if (!eligible) return null;
       } else if (kind !== "important") {
         const application = (
           await tx.get(db.doc(`eventApplications/${item.targetId}`))
