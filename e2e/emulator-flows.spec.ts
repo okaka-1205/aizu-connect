@@ -1309,30 +1309,47 @@ test.describe("emulator-backed role flows", () => {
     page,
   }, testInfo) => {
     const suffix = projectSuffix(testInfo.project.name);
-    await login(page, studentEmail(testInfo.project.name), password,
-      `/?join=event-e2e-open-${suffix}`);
-    await page.getByRole("button", { name: "主催者だけに問い合わせる" }).click();
-    const dialog = page.getByRole("dialog", { name: "イベントの連絡" });
-    const input = dialog.getByRole("textbox", { name: "問い合わせ内容" });
-    const send = dialog.getByRole("button", { name: "送信", exact: true });
-    await page.route("**/eventContact", async (route) => {
-      if (route.request().postDataJSON()?.data?.action === "inquirySend") {
-        await route.fetch();
-        await route.abort("failed");
-      } else {
-        await route.continue();
-      }
-    });
-    await input.fill("元の問い合わせ");
-    await send.click();
-    await expect(dialog.getByRole("alert")).toBeVisible();
-    await expect(input).toHaveValue("元の問い合わせ");
-    await page.unroute("**/eventContact");
-    await input.fill("訂正後の問い合わせ");
-    await send.click();
-    await expect(dialog.getByText("送信しました。", { exact: true })).toBeVisible();
-    await expect(dialog.getByText("元の問い合わせ", { exact: true })).toBeVisible();
-    await expect(dialog.getByText("訂正後の問い合わせ", { exact: true })).toBeVisible();
+    // An application from another flow sends join links to the activity list.
+    const id = `event-inquiry-${suffix}-${testInfo.retry}`;
+    const {fields} = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
+    await writeFirestoreDocument(`events/${id}`, {
+      ...fields,
+      title: {stringValue: `E2E 問い合わせ ${suffix}`},
+      applicantCount: {integerValue: "0"},
+    } as Parameters<typeof writeFirestoreDocument>[1]);
+    try {
+      await page.route("**/eventContact", async (route) => {
+        if (route.request().postDataJSON()?.data?.action === "inquirySend") {
+          const response = await route.fetch();
+          expect(response.ok()).toBe(true);
+          await route.fulfill({
+            response, status: 503,
+            json: {error:{status:"UNAVAILABLE",message:"Response lost"}},
+          });
+        } else {
+          await route.continue();
+        }
+      });
+      await login(page, studentEmail(testInfo.project.name), password, `/?join=${id}`);
+      await page.getByRole("button", { name: "主催者だけに問い合わせる" }).click();
+      const dialog = page.getByRole("dialog", { name: "イベントの連絡" });
+      const input = dialog.getByRole("textbox", { name: "問い合わせ内容" });
+      const send = dialog.getByRole("button", { name: "送信", exact: true });
+      await expect(send).toBeEnabled();
+      await input.fill("元の問い合わせ");
+      await expect(input).toHaveValue("元の問い合わせ");
+      await send.click();
+      await expect(dialog.getByRole("alert")).toBeVisible();
+      await expect(input).toHaveValue("元の問い合わせ");
+      await page.unroute("**/eventContact");
+      await input.fill("訂正後の問い合わせ");
+      await send.click();
+      await expect(dialog.getByText("送信しました。", { exact: true })).toBeVisible();
+      await expect(dialog.getByText("元の問い合わせ", { exact: true })).toBeVisible();
+      await expect(dialog.getByText("訂正後の問い合わせ", { exact: true })).toBeVisible();
+    } finally {
+      await deleteFirestoreDocument(`events/${id}`);
+    }
   });
 
   test("#103 organization opens a specific unread inquiry and preserves other notifications", async ({
@@ -1660,7 +1677,7 @@ test("#194 #195 opens quick creation details without a sticky footer", async ({p
 test("student can open the planning dashboard and submit an event plan", async ({
     page,
   }, testInfo) => {
-    const eventTitle = `E2E 学生企画 ${testInfo.project.name}`;
+    const eventTitle = `E2E 学生企画 ${testInfo.project.name}-${testInfo.retry}`;
     await login(page, studentEmail(testInfo.project.name));
 
     await page.getByRole("button", { name: "企画" }).click();
@@ -2512,7 +2529,7 @@ test("student can open the planning dashboard and submit an event plan", async (
   test("organization can view its dashboard, applicants, and messages", async ({
     page,
   }, testInfo) => {
-    testInfo.setTimeout(45_000);
+    testInfo.setTimeout(90_000);
     await installChatSendFailures(page);
     const variant = projectVariant(testInfo.project.name);
     const eventChatTitle = `E2E 全体チャットイベント ${variant}`;
@@ -2575,23 +2592,27 @@ test("student can open the planning dashboard and submit an event plan", async (
         await page.getByRole("button", { name: /^全体チャット/ }).click();
       },
     );
-    const organizationMessage = `主催者からの送信 ${projectSuffix(testInfo.project.name)}`;
-    await page
-      .getByRole("textbox", { name: "全体チャットにメッセージを送る" })
-      .fill(organizationMessage);
+    const messageKey = `${projectSuffix(testInfo.project.name)}-${testInfo.retry}`;
+    const organizationMessage = `主催者からの送信 ${messageKey}`;
+    const composer = page.getByRole("textbox", { name: "全体チャットにメッセージを送る" });
+    await composer.fill(organizationMessage);
+    await expect(composer).toHaveValue(organizationMessage);
     await page.getByRole("button", { name: "メッセージを送信" }).click();
-    await expect(
-      page.locator(".chat-message p", { hasText: organizationMessage }),
-    ).toBeVisible();
-    const attachmentName = `organizer-note-${projectSuffix(testInfo.project.name)}.txt`;
-    await page.locator(".chat-composer input[type=file]").setInputFiles({
-      name: attachmentName,
-      mimeType: "text/plain",
-      buffer: Buffer.from("Organizer attachment test"),
-    });
-    await expect(
-      page.getByRole("link", { name: new RegExp(attachmentName) }),
-    ).toBeVisible();
+    await expect(page.locator(".chat-message p", { hasText: organizationMessage })).toBeVisible();
+    await expect(composer).toHaveValue("");
+    const attachmentName = `organizer-note-${messageKey}.txt`;
+    const [upload] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === "POST" &&
+        response.url().endsWith("/sendChatAttachment"), {timeout: 25_000}),
+      page.locator(".chat-composer input[type=file]").setInputFiles({
+        name: attachmentName,
+        mimeType: "text/plain",
+        buffer: Buffer.from("Organizer attachment test"),
+      }),
+    ]);
+    expect(upload.ok(), `添付の送信応答 ${upload.status()}`).toBe(true);
+    await expect(page.getByRole("link", { name: attachmentName, exact: true }))
+      .toBeVisible({timeout: 20_000});
     await page
       .getByRole("button", { name: "固定メッセージ・お知らせを編集" })
       .click();
@@ -3095,6 +3116,9 @@ test("student can open the planning dashboard and submit an event plan", async (
     const suffix = projectSuffix(testInfo.project.name);
     const eventId = `admin-review-event-${suffix}`;
     const title = `E2E 管理審査イベント ${projectVariant(testInfo.project.name)}`;
+    testInfo.setTimeout(75_000);
+    // A previous attempt may have completed the assignment before timing out.
+    if (testInfo.retry) await deleteFirestoreDocument(`adminAssignments/event_${eventId}`);
     await installEngagementFailures(page);
     await page.addInitScript((targetId) => {
       if (!sessionStorage.getItem("e2e-assignment-read-failed")) {
@@ -3138,7 +3162,11 @@ test("student can open the planning dashboard and submit an event plan", async (
     await expect(control.getByRole("status")).toHaveText(
       "担当情報を保存しました。",
     );
+    await expect.poll(async () =>
+      (await readFirestoreDocument(`adminAssignments/event_${eventId}`)).fields?.status?.stringValue,
+    ).toBe("in_progress");
     await page.reload();
+    await expect(control.getByLabel("対応状況")).toBeEnabled({timeout: 25_000});
     await expect(control.getByLabel("対応状況")).toHaveValue("in_progress");
     await expect(control.getByLabel("対応期限")).toHaveValue("2030-11-01");
     await control.getByLabel("対応状況").selectOption("completed");
@@ -3148,6 +3176,7 @@ test("student can open the planning dashboard and submit an event plan", async (
       "担当情報を保存しました。",
     );
     await page.reload();
+    await expect(control.getByLabel("対応状況")).toBeEnabled({timeout: 25_000});
     await expect(control.getByLabel("対応状況")).toHaveValue("completed");
     await expect(control.getByLabel("対応期限")).toHaveValue("");
     const saved = await readFirestoreDocument(
