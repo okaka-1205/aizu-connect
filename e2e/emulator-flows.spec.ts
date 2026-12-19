@@ -391,6 +391,48 @@ test.describe("emulator-backed role flows", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog",{name:"E2E ページングイベント 30"})).toBeHidden();
   });
+  test("#231 compares same-name sessions and restores the event list after returning", async ({page}, testInfo) => {
+    const suffix = projectSuffix(testInfo.project.name);
+    const {fields} = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
+    const title = "同名の開催回";
+    const ids = [`list-first-${suffix}`,`list-second-${suffix}`];
+    const stamp = (day: number) => ({timestampValue:new Date(Date.now()+day*86_400_000).toISOString()});
+    for (const [index,id] of ids.entries()) {
+      await writeFirestoreDocument(`events/${id}`, {
+        ...fields,title:{stringValue:title},startAt:stamp(index+1),endAt:stamp(index+2),
+        startAtLabel:{stringValue:index === 0 ? "第1回の開催日時" : "第2回の開催日時"},
+        status:{stringValue:index === 0 ? "published" : "cancelled"},
+        capacity:{integerValue:index === 0 ? "1" : "0"},createdAt:stamp(0),
+      });
+    }
+    await page.route("**/getOrganizerEventCounts", route =>
+      route.request().method() !== "POST" ? route.continue() : route.fulfill({
+        json:{result:route.request().postDataJSON().data.eventIds.map((id: string) => ({
+          id,confirmed:id === ids[0] ? 1 : 0,pending:0,
+        }))},
+      }));
+    await login(page, organizationEmail(testInfo.project.name));
+    await page.getByRole("button",{name:/^イベント/}).click();
+    const search = page.getByRole("textbox",{name:"企画したイベントを検索"});
+    await search.fill(title);
+    const first = page.locator(".managed-event-row").filter({hasText:"第1回の開催日時"});
+    const second = page.locator(".managed-event-row").filter({hasText:"第2回の開催日時"});
+    await expect(first).toContainText("定員 1人 · 参加確定・出欠 1人 · 確認待ち 0人 · 満員");
+    await expect(second).toContainText("定員 未設定");
+    await expect(second.getByRole("button",{name:"受付へ",exact:true})).toHaveCount(0);
+    const checkIn = first.getByRole("button",{name:"受付へ",exact:true});
+    await checkIn.click();
+    await expect(page.getByRole("navigation",{name:"イベント管理"}).getByRole("button",{name:"受付",exact:true}))
+      .toHaveAttribute("aria-pressed","true");
+    await expect(page.getByText("第1回の開催日時",{exact:false}).first()).toBeVisible();
+    await page.getByRole("button",{name:"イベント一覧へ戻る"}).click();
+    await expect(search).toHaveValue(title);
+    await expect(checkIn).toBeFocused();
+    await first.getByRole("button",{name:"連絡へ",exact:true}).click();
+    await expect(page.getByRole("navigation",{name:"イベント管理"}).getByRole("button",{name:"連絡",exact:true}))
+      .toHaveAttribute("aria-pressed","true");
+  });
+
   test("#230 opens an unanswered inquiry and refreshes the organizer queue", async ({page}, testInfo) => {
     const suffix = projectSuffix(testInfo.project.name);
     const eventId = `event-e2e-open-${suffix}`;

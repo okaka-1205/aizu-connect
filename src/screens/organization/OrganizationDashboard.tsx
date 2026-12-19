@@ -89,7 +89,7 @@ import { ParticipantReport } from "./components/ParticipantReport";
 import { OrganizationNavigation } from "./components/OrganizationNavigation";
 import { StaffManager, StaffAssignments } from "./components/EventStaff";
 import { EventSeries } from "./components/EventSeries";
-import { usePendingApplications, useEventApplicants } from "./hooks/useApplicantData";
+import { usePendingApplications, useEventApplicants, useOrganizerEventCounts } from "./hooks/useApplicantData";
 import { useOrganizationEventEditor } from "./hooks/useOrganizationEventEditor";
 import {
   countUnreadChats,
@@ -202,6 +202,8 @@ export function OrganizationDashboard({
     criteria: "",
     page: 1,
   });
+  const eventListPosition = useRef<{ y: number; focusId: string } | undefined>(undefined);
+  const [returnToEventList, setReturnToEventList] = useState(false);
   const eventListRef = useRef<HTMLDivElement>(null);
   const [applicantSearch, setApplicantSearch] = useState("");
   const [applicantStatusFilter, setApplicantStatusFilter] = useState<
@@ -372,6 +374,20 @@ export function OrganizationDashboard({
     eventPageStart,
     eventPageStart + MANAGED_EVENTS_PER_PAGE,
   );
+  const eventCounts = useOrganizerEventCounts(
+    appUser.uid, activeView === "events" ? pagedEvents.map(event => event.id) : [],
+  );
+  useEffect(() => {
+    if (activeView !== "events" || !eventListPosition.current) return;
+    const { y, focusId } = eventListPosition.current;
+    const request = window.requestAnimationFrame(() => {
+      document.getElementById(focusId)?.focus({preventScroll: true});
+      window.scrollTo({top: y, behavior: "instant"});
+      eventListPosition.current = undefined;
+      setReturnToEventList(false);
+    });
+    return () => window.cancelAnimationFrame(request);
+  }, [activeView]);
   const changeEventPage = (page: number) => {
     setEventPageState({ criteria: eventPageCriteria, page });
     window.requestAnimationFrame(() => {
@@ -412,6 +428,10 @@ export function OrganizationDashboard({
   );
 
   const showOrganizationView = (view: OrganizationView) => {
+    if (view === "home") {
+      eventListPosition.current = undefined;
+      setReturnToEventList(false);
+    }
     setActiveView(view);
     const url = new URL(window.location.href);
     if (view === "home") url.searchParams.delete("orgView");
@@ -842,6 +862,13 @@ export function OrganizationDashboard({
     showOrganizationView("participants");
   };
 
+  const openEventListSection = (eventId: string, section: string, focusId: string) => {
+    eventListPosition.current = { y: window.scrollY, focusId };
+    setReturnToEventList(true);
+    selectManagedEvent(eventId);
+    setManagementSection(section);
+  };
+
   const openManagedMessages = () => {
     const selectedRoom = selectedEventId
       ? chatRooms.find(
@@ -1005,6 +1032,10 @@ export function OrganizationDashboard({
             <ChevronLeft size={16} />
             団体ホーム
           </button>
+          {activeView === "participants" && returnToEventList && (
+            <button className="secondary-action compact-action" type="button"
+              onClick={() => showOrganizationView("events")}>イベント一覧へ戻る</button>
+          )}
           <div>
             <p className="eyebrow">イベント運営</p>
             <h1>
@@ -1095,80 +1126,103 @@ export function OrganizationDashboard({
                     }
                   />
                 ) : (
-                  pagedEvents.map((event) => (
-                    <div className="managed-event-row" key={event.id}>
-                      <button
-                        className={`role-list-item ${selectedEventId === event.id ? "active" : ""}`}
-                        type="button"
-                        onClick={() => selectManagedEvent(event.id)}
-                      >
-                        <span>
-                          <strong>{event.title}</strong>
-                          <small>
-                            {event.startAtLabel} · {event.location}
-                          </small>
-                        </span>
-                        {proposals[event.id] && <small>
-                          {proposals[event.id]?.status === "revision_required"
-                            ? "変更案の修正依頼　" + proposals[event.id]?.revisionReason
-                            : "変更案を審査中"}
-                        </small>}
-                        <em className={`status-label ${event.status}`}>
-                          {event.status === "published"
-                            ? "公開中"
-                            : event.status === "pending_review"
-                              ? "審査中"
-                              : event.status === "revision_required"
-                                ? "修正依頼"
-                                : event.status === "cancelled"
-                                  ? "中止"
-                                  : "非公開"}
-                        </em>
-                        <span className="managed-event-open-label">
-                          <UsersRound size={14} />
-                          参加者を見る
-                        </span>
-                      </button>
-                      <div className="managed-event-actions">
-                        <RecruitmentLink event={event} />
+                  pagedEvents.map((event) => {
+                    const counts = Array.isArray(eventCounts) ? eventCounts.find(row => row.id === event.id) : undefined;
+                    const rosterId = `event-list-roster-${event.id}`;
+                    const contactId = `event-list-contact-${event.id}`;
+                    const checkInId = `event-list-checkin-${event.id}`;
+                    const full = counts && event.capacity && event.status === "published" &&
+                      counts.confirmed + counts.pending >= event.capacity;
+                    return (
+                      <div className="managed-event-row" key={event.id}>
                         <button
+                          className={`role-list-item ${selectedEventId === event.id ? "active" : ""}`}
                           type="button"
-                          onClick={() => duplicateEvent(event)}
+                          id={rosterId}
+                          onClick={() => openEventListSection(event.id, "participants", rosterId)}
                         >
-                          <Plus size={13} />
-                          複製
+                          <span>
+                            <strong>{event.title}</strong>
+                            <small>
+                              {event.startAtLabel}{event.endAtLabel && ` 〜 ${event.endAtLabel}`} · {event.location}
+                            </small>
+                            <small>
+                              定員 {event.capacity ? `${event.capacity}人` : "未設定"}
+                              {counts ? ` · 参加確定・出欠 ${counts.confirmed}人 · 確認待ち ${counts.pending}人${full ? " · 満員" : ""}`
+                                : eventCounts !== undefined ? " · 申込状況を取得できませんでした" : " · 申込状況を確認中"}
+                            </small>
+                          </span>
+                          {proposals[event.id] && <small>
+                            {proposals[event.id]?.status === "revision_required"
+                              ? "変更案の修正依頼　" + proposals[event.id]?.revisionReason
+                              : "変更案を審査中"}
+                          </small>}
+                          <em className={`status-label ${event.status}`}>
+                            {event.status === "published"
+                              ? "公開中"
+                              : event.status === "pending_review"
+                                ? "審査中"
+                                : event.status === "revision_required"
+                                  ? "修正依頼"
+                                  : event.status === "cancelled"
+                                    ? "中止"
+                                    : "非公開"}
+                          </em>
+                          <span className="managed-event-open-label">
+                            <UsersRound size={14} />
+                            参加者を見る
+                          </span>
                         </button>
-                        {[
-                          "pending_review",
-                          "published",
-                          "revision_required",
-                          "unpublished",
-                        ].includes(event.status) && (
+                        <div className="managed-event-actions">
+                          <RecruitmentLink event={event} />
+                          {event.status === "published" && (
+                            <>
+                              <button id={contactId} type="button"
+                                onClick={() => openEventListSection(event.id, "contact", contactId)}>連絡へ</button>
+                              <button id={checkInId} type="button"
+                                onClick={() => openEventListSection(event.id, "checkin", checkInId)}>受付へ</button>
+                            </>
+                          )}
+
                           <button
                             type="button"
-                            onClick={() => void editManagedEvent(event.id)}
+                            onClick={() => duplicateEvent(event)}
                           >
-                            <Settings size={13} />
-                            編集
+                            <Plus size={13} />
+                            複製
                           </button>
-                        )}
-                        {[
-                          "published",
-                          "pending_review",
-                          "revision_required",
-                        ].includes(event.status) && (
-                          <button
-                            className="danger-text"
-                            type="button"
-                            onClick={() => setEventCancellationTarget(event)}
-                          >
-                            <X size={13} />
-                            中止
-                          </button>
-                        )}
+                          {[
+                            "pending_review",
+                            "published",
+                            "revision_required",
+                            "unpublished",
+                          ].includes(event.status) && (
+                            <button
+                              type="button"
+                              onClick={() => void editManagedEvent(event.id)}
+                            >
+                              <Settings size={13} />
+                              編集
+                            </button>
+                          )}
+                          {[
+                            "published",
+                            "pending_review",
+                            "revision_required",
+                          ].includes(event.status) && (
+                            <button
+                              className="danger-text"
+                              type="button"
+                              onClick={() => setEventCancellationTarget(event)}
+                            >
+                              <X size={13} />
+                              中止
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
               {eventPageCount > 1 && (
@@ -1308,7 +1362,10 @@ export function OrganizationDashboard({
               <p className="eyebrow">イベント管理</p>
               <h2>{{overview: "概要", participants: "参加者一覧", contact: "参加者への連絡",
                 answers: "追加アンケートと回答", checkin: "当日の受付", report: "活動報告"}[managementSection]}</h2>
-              {selectedEvent && <small>{selectedEvent.title}</small>}
+              {selectedEvent && <small>
+                {selectedEvent.title} · {selectedEvent.startAtLabel}
+                {selectedEvent.endAtLabel && ` 〜 ${selectedEvent.endAtLabel}`}
+              </small>}
             </div>
             <div className="row-actions">
               <button

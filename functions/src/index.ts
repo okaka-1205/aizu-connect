@@ -1023,3 +1023,5 @@ export {
 
 export {listEventDeliveryHistory} from "./callables/eventDeliveryHistory";
 export {manageQuestionTemplates} from "./callables/questionTemplates";
+
+export {getOrganizerEventCounts} from "./callables/organizerEventCounts";

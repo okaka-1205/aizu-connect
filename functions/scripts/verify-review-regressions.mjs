@@ -1249,6 +1249,25 @@ try {
       2,
     );
   });
+  await check("#231 counts same-name event rounds and excludes other owners", async () => {
+    const first = "counts-round-1";
+    const second = "counts-round-2";
+    const outsider = "counts-foreign";
+    await event(first,{title:"Same event",status:"published"});
+    await event(second,{title:"Same event",status:"cancelled"});
+    await event(outsider,{title:"Same event",status:"published",createdBy:deputy});
+    await write(`eventApplications/${first}_${student}`,application(first,student,"confirmed"));
+    await write(`eventApplications/${first}_${deputy}`,application(first,deputy,"attended"));
+    await write(`eventApplications/${second}_${student}`,application(second,student,"pending"));
+    await write(`eventApplications/${second}_other`,{...application(second,"other","pending"),organizationId:deputy});
+    const get = (uid,eventIds) => invoke("getOrganizerEventCounts",uid,{eventIds});
+    assert.deepEqual(await get(owner,[first,second,outsider,first]),[
+      {id:first,confirmed:2,pending:0},{id:second,confirmed:0,pending:1},
+    ]);
+    assert.deepEqual(await get(student,[first,second]),[]);
+    await assert.rejects(get(owner,Array(11).fill(first)),{code:"invalid-argument"});
+  });
+
   await check("#230 organizer tasks distinguish unread, unanswered and check-in", async () => {
     const id = "organizer-task-due";
     await event(id,{status:"published",startAt:Timestamp.fromMillis(Date.now()+600_000)});
