@@ -573,8 +573,7 @@ test.describe("emulator-backed role flows", () => {
     }
   });
 
-  test("#234 preserves the student's applications and the organizer's participants when disconnected", async ({page}, testInfo) => {
-    const variant = projectVariant(testInfo.project.name);
+  test("#234 preserves the student's applications when disconnected", async ({page}, testInfo) => {
     await login(page, studentEmail(testInfo.project.name));
     const nav = page.getByRole("navigation", { name: "メインナビゲーション" });
     await nav.getByRole("button", {name: "活動", exact: true}).click();
@@ -592,9 +591,10 @@ test.describe("emulator-backed role flows", () => {
     }
     await expect(retryStudent).toBeHidden();
     await expect(studentRow).toBeVisible();
-    await nav.getByRole("button", {name: /^プロフィール/}).click();
-    await page.getByRole("button", {name: "ログアウト", exact: true}).click();
+  });
 
+  test("#234 preserves the organizer's participants when disconnected", async ({page}, testInfo) => {
+    const variant = projectVariant(testInfo.project.name);
     await login(page, organizationEmail(testInfo.project.name), password, null);
     await page.getByRole("button", {name: /^イベント/}).click();
     const title = `E2E 参加者管理 ${variant}`;
