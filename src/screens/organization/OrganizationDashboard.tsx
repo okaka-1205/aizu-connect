@@ -1,3 +1,4 @@
+import { ReadFeedback } from "../../components/ui/ReadFeedback";
 import { checkInPeriod, checkInWindow } from "../../lib/entryLinks";
 import {
   collection,
@@ -145,7 +146,7 @@ export function OrganizationDashboard({
   const pendingApplications = usePendingApplications(appUser.uid);
   const pendingTotal = pendingApplications === "error" ? "error" : pendingApplications?.total;
   const applicantData = useEventApplicants(appUser.uid, selectedEventId);
-  const applications = useMemo(() => Array.isArray(applicantData) ? applicantData : [], [applicantData]);
+  const applications = useMemo(() => applicantData.value ?? [], [applicantData.value]);
   const [notice, noticeTone, setNotice] = useNoticeState();
   const [chatRooms, setChatRooms] = useState<ChatRoom[]>([]);
   const [chatRoomQueryLimit, setChatRoomQueryLimit] = useState(50);
@@ -1094,7 +1095,7 @@ export function OrganizationDashboard({
                 イベントを変更
               </button>
               {selectedEvent && managementSection === "participants" && <ParticipantReport key={selectedEvent.id} event={selectedEvent} applications={applications}
-                filtered={filteredApplications} filterLabel={applicantFilterLabel} ready={Array.isArray(applicantData)} setNotice={setNotice} />}
+                filtered={filteredApplications} filterLabel={applicantFilterLabel} ready={applicantData.phase === "ready"} setNotice={setNotice} />}
               {selectedEvent?.status === "revision_required" && (
                 <button
                   type="button"
@@ -1167,6 +1168,7 @@ export function OrganizationDashboard({
             )}
           </div>
           <div hidden={managementSection !== "participants"}>
+          {applicantData.value && (
           <div className="applicant-metrics">
             <span>
               <strong>{applicantMetrics.total}</strong>
@@ -1193,6 +1195,7 @@ export function OrganizationDashboard({
               <small>欠席</small>
             </span>
           </div>
+          )}
           <div className="participant-toolbar">
             <div className="conversation-search">
               <Search size={14} />
@@ -1272,11 +1275,14 @@ export function OrganizationDashboard({
               出席・欠席の確定は、公開中のイベントで開催3時間前から操作できます。
             </p>
           )}
-          {!Array.isArray(applicantData) ? (
-            <p role="status">{applicantData === "error" ? "参加者情報を取得できませんでした。" : "参加者情報を確認中…"}</p>
-          ) : visibleApplications.length === 0 ? (
-            <EmptyRoleState text={applications.length === 0 ? "この活動にはまだ参加申請がありません。" : "条件に合う参加申請はありません。"} />
-          ) : (
+          <ReadFeedback phase={applicantData.phase}
+            loading={applicantData.value ? "参加者情報を更新中です。" : "参加者情報を読み込み中です。"}
+            error="参加者情報を取得できませんでした。"
+            onRetry={applicantData.retry}
+            empty={!visibleApplications.length ? (applications.length ? "条件に合う参加申請はありません。" :
+              "この活動にはまだ参加申請がありません。") : undefined}
+          />
+          {visibleApplications.length > 0 && (
             <div className="applicant-list">
               {visibleApplications.map((application) => (
                 <article className="applicant-row" key={application.id}>
