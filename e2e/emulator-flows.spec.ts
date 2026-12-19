@@ -458,6 +458,8 @@ test.describe("emulator-backed role flows", () => {
     await panel.getByText("保存した設問テンプレート", {exact:true}).click();
     const name = panel.getByRole("textbox", {name:"テンプレート名"});
     await name.fill(`申込 ${testInfo.retry}`);
+    await name.press("Enter");
+    await expect(name).toBeFocused();
     await panel.getByRole("button", {name:"現在の設問を新規保存"}).click();
     await expect(panel.getByRole("status")).toHaveText("テンプレートを保存しました。");
     await expect(panel.getByRole("listitem")).toContainText("健康上の配慮");
@@ -1060,6 +1062,7 @@ test.describe("emulator-backed role flows", () => {
       await expect(contact.getByRole("heading", {name:title})).toBeVisible();
       if (testInfo.project.name === "chromium") {
         // #115: intercept publication so this test never sends a real notice.
+        const releaseNotice = Promise.withResolvers<void>();
         let payload: {file?: unknown} | undefined;
         await page.route("**/eventContact", async route => {
           if (route.request().method() !== "POST") return route.continue();
@@ -1070,7 +1073,11 @@ test.describe("emulator-backed role flows", () => {
           }
           if (data.action === "publish") {
             payload = data;
-            return route.fulfill({json:{result:{count:1}}});
+            await releaseNotice.promise;
+            return route.abort("failed");
+          }
+          if (data.action === "publishStatus") {
+            return route.fulfill({json:{result:{text:"添付なし", audience:"confirmed", count:1}}});
           }
           return route.continue();
         });
@@ -1088,6 +1095,16 @@ test.describe("emulator-backed role flows", () => {
         await contact.getByRole("textbox", {name:"案内",exact:true}).fill("添付なし");
         await contact.getByRole("button", {name:"この対象に送信"}).click();
         await expect.poll(() => payload?.file).toBeNull();
+        const text = contact.getByRole("textbox", {name:"案内",exact:true});
+        await expect(text).toBeDisabled();
+        await expect(contact.locator("input[type=file]")).toBeDisabled();
+        await expect(contact.getByRole("button",{name:"再読み込み"})).toBeDisabled();
+        await page.keyboard.press("Escape");
+        await expect(contact).toBeVisible();
+        releaseNotice.resolve();
+        await contact.getByRole("button",{name:/送信済みの内容を確認/}).click();
+        await expect(text).toHaveValue("添付なし");
+        await text.fill("");
         await page.unroute("**/eventContact");
       }
       await contact.getByRole("button", {name: "閉じる", exact: true}).click();

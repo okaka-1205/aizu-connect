@@ -59,7 +59,9 @@ export function EventContacts({
   onThreadViewed?: (thread: string) => void;
   onClose: () => void;
 }) {
-  const ref = useDialogAccessibility<HTMLDivElement>(onClose);
+  type Receipt = {text:string; count:number; audience:string; fileName:string|null};
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const attachment = useRef<HTMLInputElement>(null);
   const [view, setView] = useState(start);
   const threadViewed = useRef(onThreadViewed);
   useEffect(() => { threadViewed.current = onThreadViewed; }, [onThreadViewed]);
@@ -72,7 +74,7 @@ export function EventContacts({
   const [cursor, setCursor] = useState<InquiryCursor | null>(null);
   const [nextInquiry, setNextInquiry] = useState<InquiryCursor | null>(null);
   const [loadingThreads, setLoadingThreads] = useState(false);
-  type MessagePage = {canBlock:boolean;title:string;startAt:number|null;replies:Reply[];next:string|null;nextNewer:string|null;focus:Reply|null;thread:Thread|null};
+  type MessagePage = {revision:string|null;canBlock:boolean;title:string;startAt:number|null;replies:Reply[];next:string|null;nextNewer:string|null;focus:Reply|null;thread:Thread|null};
   const focusReply = useRef<HTMLElement>(null);
   const [context, setContext] = useState<MessagePage>();
   const [older, setOlder] = useState<string | null>(null);
@@ -171,6 +173,10 @@ export function EventContacts({
 
   const canDiscardDraft = () => (!body.trim() && !file) ||
     window.confirm("入力中の本文・添付を破棄しますか？");
+  const close = () => {
+    if (!pending && canDiscardDraft()) onClose();
+  };
+  const ref = useDialogAccessibility<HTMLDivElement>(close);
   const threadLabel = (row: Thread) =>
     `${row.name}（識別番号 ${registrationNumber(eventId, row.id)}${row.resolved ? "・対応済み" : ""}）${row.updatedAt ? " " + new Date(row.updatedAt).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"}) : ""}`;
 
@@ -185,15 +191,19 @@ export function EventContacts({
         refresh((n) => n + 1);
       }
     } catch (e) {
-      setError(getFirebaseErrorMessage(e));
+      setError((e as {code?:string}).code === "functions/aborted"
+        ? "問い合わせが更新されました。再読み込みして新着を確認してください。"
+        : getFirebaseErrorMessage(e));
     } finally {
       setPending(false);
     }
   };
   const send = (e: FormEvent) => {
     e.preventDefault();
+    if (pending || (view === "notices" && receipt)) return;
     void run(async () => {
       const selected = result?.audiences?.[audience];
+      let feedback = "送信しました。";
       if (view === "notices") {
         const payload = file
           ? {
@@ -207,15 +217,29 @@ export function EventContacts({
               ),
             }
           : null;
-        await action("publish", {
-          text: body,
-          important,
-          requiresAck,
-          audience,
-          token: selected?.token,
-          requestId,
-          file: payload,
-        });
+        try {
+          const sent = await action<{count:number}>("publish", {
+            text: body,
+            important,
+            requiresAck,
+            audience,
+            token: selected?.token,
+            requestId,
+            file: payload,
+          });
+          const group = audience === "confirmed" ? "参加確定・出席済み" : "有効な申込者全員";
+          feedback += ` ${group} ${sent.count}人「${body}」${file ? " 添付 " + file.name : ""}`;
+        } catch (error) {
+          const saved = await action<Receipt | null>("publishStatus", {requestId})
+            .catch(() => null);
+          if (!saved) throw error;
+          setReceipt(saved);
+          return;
+        }
+        setImportant(false);
+        setRequiresAck(false);
+        setAudience("confirmed");
+        if (attachment.current) attachment.current.value = "";
       } else {
         const text = body.trim();
         if (inquiryAttempt.current?.target !== thread ||
@@ -230,12 +254,12 @@ export function EventContacts({
       }
       setBody("");
       setFile(null);
-      newRequest(crypto.randomUUID());
-      setFeedback("送信しました。");
+      if (view === "notices") newRequest(crypto.randomUUID());
+      setFeedback(feedback);
     });
   };
   return createPortal(
-    <div className="report-backdrop" onClick={onClose}>
+    <div className="report-backdrop" onClick={close}>
       <div
         className="report-dialog event-tool"
         ref={ref}
@@ -247,7 +271,7 @@ export function EventContacts({
       >
         <div className="event-tool-row">
           <h2>{(view === "inquiries" ? context?.title : result?.title) ?? "イベントの連絡"}</h2>
-          <button type="button" onClick={onClose}>
+          <button type="button" disabled={pending} onClick={close}>
             閉じる
           </button>
         </div>
@@ -278,7 +302,7 @@ export function EventContacts({
           >
             個別の問い合わせ
           </button>
-          <button type="button" onClick={() => {
+          <button type="button" disabled={pending} onClick={() => {
             setCursor(null);
             refresh((n) => n + 1);
           }}>
@@ -291,71 +315,85 @@ export function EventContacts({
           <>
             {result?.manager && (
               <form onSubmit={send}>
-                <label>
-                  送信先
-                  <select
-                    value={audience}
-                    onChange={(e) =>
-                      setAudience(e.target.value as typeof audience)
-                    }
-                  >
-                    <option value="confirmed">参加確定・出席済み</option>
-                    <option value="applicants">有効な申込者全員</option>
-                  </select>
-                </label>
-                <p>対象 {result.audiences?.[audience].count ?? 0} 人</p>
-                <label>
-                  案内
-                  <textarea
-                    value={body}
-                    onChange={(e) => setBody(e.target.value)}
-                    maxLength={2000}
-                    required
-                  />
-                </label>
-                <label>
-                  添付（900KB以内）
-                  <input
-                    type="file"
-                    key={requestId}
-                    accept=".jpg,.jpeg,.png,.webp,.pdf,.txt,.csv"
-                    onChange={(e) => {
-                      const next = e.target.files?.[0];
-                      if (next && next.size > 900 * 1024) {
-                        setError("添付は900KB以内です。");
-                        e.target.value = "";
-                        setFile(null);
-                      } else setFile(next ?? null);
-                    }}
-                  />
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={important}
-                    onChange={(e) => {
-                      setImportant(e.target.checked);
-                      if (!e.target.checked) setRequiresAck(false);
-                    }}
-                  />
-                  重要連絡
-                </label>
-                {important && (
+                {receipt && <div role="status">
+                  <p>送信済み（{receipt.audience === "confirmed" ? "参加確定・出席済み" : "有効な申込者全員"} {receipt.count}人）</p>
+                  <p>{receipt.text}</p>
+                  {receipt.fileName && <p>添付 {receipt.fileName}</p>}
+                  <button type="button" disabled={pending} onClick={() => {
+                    setReceipt(null);
+                    newRequest(crypto.randomUUID());
+                    setImportant(false);
+                    setRequiresAck(false);
+                    setAudience("confirmed");
+                  }}>送信済みの内容を確認し、入力を残して別の案内を作成</button>
+                </div>}
+                <fieldset disabled={pending || !!receipt} style={{border:0, padding:0, margin:0, minWidth:0}}>
+                  <label>
+                    送信先
+                    <select
+                      value={audience}
+                      onChange={(e) =>
+                        setAudience(e.target.value as typeof audience)
+                      }
+                    >
+                      <option value="confirmed">参加確定・出席済み</option>
+                      <option value="applicants">有効な申込者全員</option>
+                    </select>
+                  </label>
+                  <p>対象 {result.audiences?.[audience].count ?? 0} 人</p>
+                  <label>
+                    案内
+                    <textarea
+                      value={body}
+                      onChange={(e) => setBody(e.target.value)}
+                      maxLength={2000}
+                      required
+                    />
+                  </label>
+                  <label>
+                    添付（900KB以内）
+                    <input
+                      type="file"
+                      ref={attachment}
+                      accept=".jpg,.jpeg,.png,.webp,.pdf,.txt,.csv"
+                      onChange={(e) => {
+                        const next = e.target.files?.[0];
+                        if (next && next.size > 900 * 1024) {
+                          setError("添付は900KB以内です。");
+                          e.target.value = "";
+                          setFile(null);
+                        } else setFile(next ?? null);
+                      }}
+                    />
+                  </label>
                   <label>
                     <input
                       type="checkbox"
-                      checked={requiresAck}
-                      onChange={(e) => setRequiresAck(e.target.checked)}
+                      checked={important}
+                      onChange={(e) => {
+                        setImportant(e.target.checked);
+                        if (!e.target.checked) setRequiresAck(false);
+                      }}
                     />
-                    確認を求める
+                    重要連絡
                   </label>
-                )}
-                <button
-                  type="submit"
-                  disabled={pending || !result.audiences?.[audience].count}
-                >
-                  この対象に送信
-                </button>
+                  {important && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={requiresAck}
+                        onChange={(e) => setRequiresAck(e.target.checked)}
+                      />
+                      確認を求める
+                    </label>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={pending || !result.audiences?.[audience].count}
+                  >
+                    この対象に送信
+                  </button>
+                </fieldset>
               </form>
             )}
             {result?.history.length === 0 && <p>お知らせはありません。</p>}
@@ -582,11 +620,12 @@ export function EventContacts({
                 {manager && (
                   <button
                     type="button"
-                    disabled={pending}
+                    disabled={pending || !context?.thread || !!newer}
                     onClick={() =>
                       void run(async () => {
                         const resolved = !selectedThread?.resolved;
                         await action("resolve", {
+                          revision: context?.revision,
                           targetId: thread,
                           resolved,
                         });

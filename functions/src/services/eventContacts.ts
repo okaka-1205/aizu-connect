@@ -1,3 +1,4 @@
+import {requireRevision, revisionOf} from "../lib/documentRevision";
 import {createHash} from "node:crypto";
 import {FieldPath, FieldValue, Timestamp} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
@@ -235,6 +236,7 @@ const inquiry = async (ctx: Context, action: string) => {
         updatedAt: thread.get("updatedAt")?.toMillis() ?? null} : null,
       startAt: (await tx.get(db.doc("events/" + eventId)))
         .get("startAt")?.toMillis() ?? null,
+      revision: revisionOf(thread),
       canBlock: !manager || uid === owner,
       replies: [...older, ...newer].map(toReply),
       next: olderPage && olderPage.size > olderLimit ? older[0].id : null,
@@ -255,6 +257,7 @@ const inquiry = async (ctx: Context, action: string) => {
   }
   if (action === "resolve") {
     if (!manager || typeof input.resolved !== "boolean") throw denied();
+    requireRevision(thread, input.revision);
     tx.update(ref, {resolved: input.resolved, updatedAt: now()});
     return {ok: true};
   }
@@ -368,6 +371,16 @@ export async function handleEventContact(
     switch (input.action) {
     case "list":
       return readNotices(ctx);
+    case "publishStatus": {
+      if (!ctx.manager) throw denied();
+      const key = requiredDocumentId(input.requestId);
+      const saved = await tx.get(notices(ctx.eventId).doc(hash(uid, key)));
+      return saved.exists ? {
+        text: saved.get("text"), count: saved.get("count"),
+        audience: saved.get("audience"),
+        fileName: saved.get("attachment")?.name ?? null,
+      } : null;
+    }
     case "publish":
       return publish(ctx);
     case "attachment":
@@ -519,7 +532,9 @@ const publish = async (ctx: Context) => {
   );
   const existing = await tx.get(ref);
   if (existing.exists) {
-    if (existing.get("signature") !== signature) throw invalid();
+    if (existing.get("signature") !== signature) {
+      throw new HttpsError("already-exists", "別の内容で送信済みです。");
+    }
     return {noticeId: ref.id, count: existing.get("count")};
   }
   const targets = (await people(ctx)).filter((p) =>

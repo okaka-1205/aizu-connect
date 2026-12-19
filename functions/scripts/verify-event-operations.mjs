@@ -71,6 +71,8 @@ await check("#69 #84 attendance audience, acknowledgement, idempotency", async (
   };
   const { noticeId } = await withEvent(owner,"eventContact",notice);
   assert.equal((await withEvent(owner,"eventContact",notice)).noticeId,noticeId);
+  assert.equal((await withEvent(owner,"eventContact",{action:"publishStatus",requestId})).text,notice.text);
+  await owner("eventContact",{...notice,eventId,text:"Different"},409);
   await waiting("eventContact",{eventId,action:"list",noticeId},403);
   await withEvent(student,"eventContact",{action:"confirm",noticeId});
   await withEvent(student,"eventContact",{action:"confirm",noticeId});
@@ -100,6 +102,9 @@ await check("#77 invitations respect opt-in and response state", async () => {
   await withEvent(owner,"eventQuestionnaires",{action:"recruitmentSave",targets:[participant,pending,outsider]});
   const preview=await withEvent(owner,"eventQuestionnaires",{action:"recruitmentList"});
   assert.equal(preview.applied,2);
+  await owner("eventQuestionnaires",{eventId,action:"recruitmentSave",targets:[]},409);
+  await withEvent(owner,"eventQuestionnaires",{action:"recruitmentSave",targets:preview.targets,revision:preview.revision});
+  await owner("eventQuestionnaires",{eventId,action:"recruitmentSave",targets:[],revision:preview.revision},409);
   assert.equal(preview.missing,1);
   await withEvent(other,"eventQuestionnaires",{action:"recruitmentDecline"});
   assert.equal((await withEvent(owner,"eventQuestionnaires",{action:"recruitmentRemind",preview:preview.preview})).sent,0);
@@ -113,7 +118,9 @@ await check("#87 private additional poll supports multiple dates and an edited a
     deadline:future,audience:"confirmed",questions:[{label:"Possible dates",kind:"dates",options:["Wed","Fri"]}]});
   await waiting("eventQuestionnaires",{eventId,action:"pollAnswer",pollId},403);
   await withEvent(student,"eventQuestionnaires",{action:"pollRespond",pollId,answers:[["Wed","Fri"]]});
-  await withEvent(student,"eventQuestionnaires",{action:"pollRespond",pollId,answers:[["Fri"]]});
+  const {revision}=await withEvent(student,"eventQuestionnaires",{action:"pollAnswer",pollId});
+  await withEvent(student,"eventQuestionnaires",{action:"pollRespond",pollId,revision,answers:[["Fri"]]});
+  await student("eventQuestionnaires",{eventId,action:"pollRespond",pollId,revision,answers:[["Wed"]]},409);
   const results=await withEvent(owner,"eventQuestionnaires",{action:"pollSummary",pollId});
   assert.equal(results.responses.length,1);
   assert.deepEqual(results.responses[0].answers,[["Fri"]]);
@@ -360,7 +367,7 @@ await check("#94 paginated inquiries can find the oldest pending thread across e
   const second = await request({after: first.next, unresolved: true, search: "一番古い"});
   assert.equal(first.threads.length, 100);
   assert.equal(second.next, null);
-  assert.deepEqual(second.threads.map(({updatedAt, ...thread}) => thread),
+  assert.deepEqual(second.threads.map(({updatedAt: _updatedAt, ...thread}) => thread),
     [{id: "000", name: "一番古い相談者", resolved: false}]);
   assert.deepEqual(await request({after: first.next}, student), {threads: [], next: null});
 });
@@ -410,7 +417,11 @@ await check("#166 #167 #171 poll creation retries, delivery totals and reminder 
   assert.equal(saved.pending, false);
   await action({action: "pollSetReminder", pollId, at: future - 60_000}, 400);
   await action({action: "pollSetReminder", pollId, at: future - 30 * 60_000});
-  assert.equal((await action({action: "pollGet", pollId})).reminderAt, future - 30 * 60_000);
+  const scheduled = await action({action:"pollGet",pollId});
+  assert.equal(scheduled.reminderAt, future - 30 * 60_000);
+  await action({action:"pollSetReminder",pollId,at:null},409);
+  await action({action:"pollSetReminder",pollId,at:null,revision:scheduled.reminderRevision});
+  await action({action:"pollSetReminder",pollId,at:future-3600000,revision:scheduled.reminderRevision},409);
 });
 
 await check("#179 #182 due polls remain accessible past the first results page", async () => {

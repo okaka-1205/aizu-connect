@@ -1190,6 +1190,14 @@ try {
     });
     assert.equal(page.replies[0].fromOrganizer, false);
     assert.equal(page.title, id);
+    const readThread = () => contact(owner,id,"inquiryPage",{targetId:student});
+    const stale = await readThread();
+    await contact(student,id,"inquirySend",{personal:true, text:"New", requestId:"probe_manager_002"});
+    const resolve = revision => contact(owner,id,"resolve",{targetId:student,resolved:true,revision});
+    await assert.rejects(resolve(stale.revision),{code:"aborted"});
+    assert.equal((await readThread()).thread.resolved,false);
+    await resolve((await readThread()).revision);
+    assert.equal((await readThread()).thread.resolved,true);
   });
   await check("#128 merge stale preference edits", async () => {
     const { randomUUID } = require("node:crypto");
@@ -1358,6 +1366,12 @@ try {
       await opts(false,false);
       await assert.rejects(configure({...stale,action:"save",cancelled:false}),{code:"aborted"});
       await opts(true,false);
+      const stopped = await notice("stopped-before-dispatch");
+      const preferences = db.doc(`notificationPreferences/${uid}`);
+      await preferences.set({applicationUpdates:false});
+      await deliverEventEmail(stopped,context,send);
+      assert.equal(sent.length,0);
+      await preferences.delete();
       const first = await notice("first");
       await opts(true,true);
       delete process.env.EVENT_EMAIL_FROM;
