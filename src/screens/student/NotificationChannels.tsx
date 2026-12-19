@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { NotificationPreferences } from "../../types/domain";
 import { EventEmailSettings } from "./EventEmailSettings";
 import { WebPushSettings } from "./WebPushSettings";
@@ -43,11 +43,15 @@ function status<Key extends string>(
 }
 
 export function NotificationChannels({
-  preferences, children,
+  preferences, children, onDirty,
 }: {
   preferences: NotificationPreferences;
   children: ReactNode;
+  onDirty: (dirty:boolean) => void;
 }) {
+  const [pushDirty, setPushDirty] = useState(false);
+  const [emailDirty, setEmailDirty] = useState(false);
+  useEffect(() => onDirty(pushDirty || emailDirty), [pushDirty, emailDirty, onDirty]);
   const [push, setPush] = useState<ChannelState<PushSetting>>();
   const [email, setEmail] = useState<ChannelState<EmailSetting>>();
   return (
@@ -73,9 +77,10 @@ export function NotificationChannels({
           </tbody>
         </table>
       </section>
+      <p>アプリ内通知は変更するとすぐ保存されます。ブラウザーとメールはそれぞれ保存ボタンで確定します。</p>
       {children}
-      <WebPushSettings onChannelChange={setPush}/>
-      <EventEmailSettings onChannelChange={setEmail}/>
+      <WebPushSettings onDirty={setPushDirty} onChannelChange={setPush}/>
+      <EventEmailSettings onDirty={setEmailDirty} onChannelChange={setEmail}/>
     </>
   );
 }

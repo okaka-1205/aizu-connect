@@ -32,6 +32,8 @@ export function useDialogAccessibility<T extends HTMLElement>(
     document.body.style.overflow = "hidden";
 
     const focusDialog = window.requestAnimationFrame(() => {
+      // The user may already have focused a field before the first frame.
+      if (dialogRef.current?.contains(document.activeElement)) return;
       const preferred = dialogRef.current?.querySelector<HTMLElement>(
         "[data-dialog-initial-focus]",
       );

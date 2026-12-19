@@ -1,7 +1,7 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { doc, getDocFromServer, onSnapshot } from "firebase/firestore";
 import { db } from "../lib/firebase";
-import { parseEntry, clearEntry, checkInWindow } from "../lib/entryLinks";
+import { parseEntry, clearEntry, checkInWindow, retryableEntryError } from "../lib/entryLinks";
 import type {
   AizuEvent,
   EventApplication,
@@ -10,7 +10,7 @@ import type {
   Tab,
 } from "../types/domain";
 
-export type Arrival = { application: EventApplication; code?: string };
+export type Arrival = { application: EventApplication; code?: string; notificationId?:string };
 
 export function useEntry(
   uid: string | null,
@@ -22,14 +22,24 @@ export function useEntry(
   },
 ) {
   const [target, setTarget] = useState<Arrival | null>(null);
+  const pending = useRef<{owner:string; entry:NonNullable<ReturnType<typeof parseEntry>>} | null>(null);
+  const [attempt, retry] = useState(0);
+  const [failed, setFailed] = useState(false);
   const getActions = useEffectEvent(() => actions);
   useEffect(() => {
+    if (pending.current && pending.current.owner !== uid) {
+      pending.current = null;
+      setFailed(false);
+    }
     if (!uid) {
       setTarget(null);
       return;
     }
-    const entry = parseEntry(new URLSearchParams(location.search));
+    const entry = pending.current?.entry ?? parseEntry(new URLSearchParams(location.search));
     if (!entry) return;
+    pending.current = {owner:uid, entry};
+    clearEntry();
+    const notificationId = entry.kind === "notification" ? entry.id : undefined;
     let ignore = false;
     let unsubscribe: (() => void) | undefined;
     const resolve = async () => {
@@ -40,7 +50,7 @@ export function useEntry(
         );
         if (ignore) return;
         if (snapshot.data()?.status !== "published") throw Error();
-        clearEntry();
+        pending.current = null;
         getActions().openEvent({
           ...snapshot.data(),
           id: snapshot.id,
@@ -54,7 +64,7 @@ export function useEntry(
         if (n.data()?.recipientId !== uid) throw Error();
         const item = { ...n.data(), id: n.id } as NotificationItem;
         if (getActions().openNotice(item)) {
-          clearEntry();
+          pending.current = null;
           return;
         }
         if (item.targetType !== "application" || !item.targetId) throw Error();
@@ -92,8 +102,8 @@ export function useEntry(
               "受付時間外です。開始3時間前から終了24時間後までに受付してください。";
         }
       }
-      clearEntry();
-      setTarget({ application, code });
+      pending.current = null;
+      setTarget({ application, code, notificationId });
       getActions().setTab("activity");
       if (notice) getActions().notice(notice, "info");
       unsubscribe = onSnapshot(
@@ -105,7 +115,7 @@ export function useEntry(
             return;
           }
           setTarget({
-            application: { ...snap.data(), id } as EventApplication,
+            application: { ...snap.data(), id } as EventApplication, notificationId,
             code: snap.data().status === "confirmed" ? code : undefined,
           });
         },
@@ -114,9 +124,13 @@ export function useEntry(
         },
       );
     };
-    void resolve().catch(() => {
+    void resolve().catch(error => {
       if (ignore) return;
-      clearEntry();
+      if (retryableEntryError(error, navigator.onLine)) {
+        setFailed(true);
+        return;
+      }
+      pending.current = null;
       getActions().notice(
         entry.kind === "join"
           ? "募集ページを開けません。公開状況とリンクをご確認ください。"
@@ -130,6 +144,11 @@ export function useEntry(
       ignore = true;
       unsubscribe?.();
     };
-  }, [uid]);
-  return target?.application.studentId === uid ? target : null;
+  }, [uid, attempt]);
+  return {
+    arrival: target?.application.studentId === uid ? target : null,
+    failed: !!uid && failed,
+    retry: () => {setFailed(false); retry(n => n + 1);},
+    dismiss: () => {pending.current = null; setFailed(false);},
+  };
 }

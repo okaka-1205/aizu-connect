@@ -945,8 +945,10 @@ try {
     await event(eventId, {status:"published"});
     await write(path, {audience:"confirmed", deadline:Timestamp.fromMillis(Date.now() + 86_400_000)});
     await write(applicant, application(eventId, student, "confirmed"));
-    const {canReceivePollPush} = requireFunctions("./lib/callables/eventQuestionnaires.js");
-    const eligible = () => db.runTransaction(tx => canReceivePollPush(tx, eventId, pollId, student));
+    const {pollPushDeadline} = requireFunctions("./lib/callables/eventQuestionnaires.js");
+    const deadline = () => db.runTransaction(tx => pollPushDeadline(tx, eventId, pollId, student));
+    const eligible = async () => (await deadline()) > 0;
+    assert.equal(await deadline(), (await db.doc(path).get()).get("deadline").toMillis());
     assert.equal(await eligible(), true);
     await write(response, {answers:[]});
     assert.equal(await eligible(), false);
@@ -996,7 +998,14 @@ try {
     assert.deepEqual(Object.keys(messages[0].data).sort(), ["tag", "title", "url"]);
     await push("savePreferences", {base:{...on,important:false,pollReminder:false},preferences:{...on,important:false}});
     let attempts = 0;
-    const interrupted = async () => { attempts++; throw new Error("FCM timeout"); };
+    assert.equal(messages[0].webpush.headers.TTL, "3600");
+    await db.doc(path).update({deadline:Timestamp.fromMillis(Date.now() + 120000)});
+    const interrupted = async message => {
+      const seconds = Number(message.webpush.headers.TTL);
+      assert.ok(seconds > 0 && seconds <= 120);
+      attempts++;
+      throw new Error("FCM timeout");
+    };
     await deliverWebPush(reminder, interrupted);
     await deliverWebPush(reminder, interrupted);
     assert.equal(attempts, 1);
@@ -1190,6 +1199,14 @@ try {
     });
     assert.equal(page.replies[0].fromOrganizer, false);
     assert.equal(page.title, id);
+    const readThread = () => contact(owner,id,"inquiryPage",{targetId:student});
+    const stale = await readThread();
+    await contact(student,id,"inquirySend",{personal:true, text:"New", requestId:"probe_manager_002"});
+    const resolve = revision => contact(owner,id,"resolve",{targetId:student,resolved:true,revision});
+    await assert.rejects(resolve(stale.revision),{code:"aborted"});
+    assert.equal((await readThread()).thread.resolved,false);
+    await resolve((await readThread()).revision);
+    assert.equal((await readThread()).thread.resolved,true);
   });
   await check("#128 merge stale preference edits", async () => {
     const { randomUUID } = require("node:crypto");
@@ -1358,6 +1375,12 @@ try {
       await opts(false,false);
       await assert.rejects(configure({...stale,action:"save",cancelled:false}),{code:"aborted"});
       await opts(true,false);
+      const stopped = await notice("stopped-before-dispatch");
+      const preferences = db.doc(`notificationPreferences/${uid}`);
+      await preferences.set({applicationUpdates:false});
+      await deliverEventEmail(stopped,context,send);
+      assert.equal(sent.length,0);
+      await preferences.delete();
       const first = await notice("first");
       await opts(true,true);
       delete process.env.EVENT_EMAIL_FROM;

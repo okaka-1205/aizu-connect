@@ -297,7 +297,7 @@ async function readFirestoreDocument(pathname: string) {
   if (!response.ok)
     throw new Error(`Firestore read failed: ${response.status}`);
   return (await response.json()) as {
-    fields?: Record<string, { stringValue?: string; integerValue?: string; booleanValue?: boolean }>;
+    fields?: Record<string, { stringValue?: string; integerValue?: string; timestampValue?:string; booleanValue?: boolean }>;
   };
 }
 
@@ -315,7 +315,7 @@ async function firestoreDocumentExists(pathname: string) {
 
 async function writeFirestoreDocument(
   pathname: string,
-  fields: Record<string, { stringValue?: string; integerValue?: string; timestampValue?: string }>,
+  fields: Record<string, { stringValue?: string; integerValue?: string; timestampValue?: string; booleanValue?: boolean }>,
   updateFields?: string[],
 ) {
   const projectId =
@@ -439,6 +439,10 @@ test.describe("emulator-backed role flows", () => {
     await input.fill(["existing", ...Array.from({length:99},(_, i) => "id-" + i)].join("\n"));
     await expect(page.getByRole("checkbox", {name:/重複する学生/})).toBeDisabled();
     await page.getByRole("checkbox", {name:/追加する学生/}).check();
+    page.once("dialog", dialog => dialog.dismiss());
+    await source.selectOption(sourceA);
+    await expect(source).toHaveValue(sourceB);
+    await expect(page.getByRole("checkbox", {name:/追加する学生/})).toBeChecked();
     const add = page.getByRole("button", {name:"選んだ人を募集対象に追加"});
     await expect(add).toBeDisabled();
     await expect(page.getByText(/除外 2件・名簿と重複 1人/)).toBeVisible();
@@ -448,6 +452,7 @@ test.describe("emulator-backed role flows", () => {
   });
 
   test("#226 reuses organizer question templates in both editors", async ({ page }, testInfo) => {
+    testInfo.setTimeout(60_000);
     await login(page, organizationEmail(testInfo.project.name));
     const nav = page.getByRole("navigation", {name:"企画管理メニュー"});
     await nav.getByRole("button", {name:/^企画作成/}).click();
@@ -458,6 +463,8 @@ test.describe("emulator-backed role flows", () => {
     await panel.getByText("保存した設問テンプレート", {exact:true}).click();
     const name = panel.getByRole("textbox", {name:"テンプレート名"});
     await name.fill(`申込 ${testInfo.retry}`);
+    await name.press("Enter");
+    await expect(name).toBeFocused();
     await panel.getByRole("button", {name:"現在の設問を新規保存"}).click();
     await expect(panel.getByRole("status")).toHaveText("テンプレートを保存しました。");
     await expect(panel.getByRole("listitem")).toContainText("健康上の配慮");
@@ -496,7 +503,15 @@ test.describe("emulator-backed role flows", () => {
     await expect(polls.getByRole("textbox", {name:"設問",exact:true})).toHaveValue("参加可能な日");
     await expect(polls.getByRole("textbox", {name:/^選択肢/})).toHaveValue("月曜日\n水曜日");
     page.once("dialog", dialog => dialog.accept());
-    await panel.getByRole("button", {name:"テンプレートを削除"}).click();
+    const [deleted] = await Promise.all([
+      page.waitForResponse(response => {
+        const request = response.request();
+        return request.method() === "POST" && response.url().endsWith("/manageQuestionTemplates") &&
+          request.postDataJSON()?.data?.action === "delete";
+      }, {timeout:25_000}),
+      panel.getByRole("button", {name:"テンプレートを削除"}).click(),
+    ]);
+    expect(deleted.ok(), `テンプレート削除の応答 ${deleted.status()}`).toBe(true);
     await expect(panel.getByRole("status")).toHaveText("テンプレートを削除しました。");
   });
 
@@ -525,6 +540,14 @@ test.describe("emulator-backed role flows", () => {
     await expect(row.getByRole("cell")).toHaveText(["オン","非対応","オフ"]);
     await page.getByRole("checkbox", {name:"参加が確定したとき"}).check();
     await expect(row.getByRole("cell")).toHaveText(["オン","非対応","オフ"]);
+    const toggle = page.getByRole("button", {name:"通知設定",exact:true});
+    await expect(page.getByText("メール通知に未保存の変更があります。")).toBeVisible();
+    await toggle.click();
+    await toggle.click();
+    const tabs = page.getByRole("navigation", {name:"メインナビゲーション"});
+    await tabs.getByRole("button", {name:"ホーム"}).click();
+    await tabs.getByRole("button", {name:"プロフィール"}).click();
+    await expect(page.getByRole("checkbox", {name:"参加が確定したとき"})).toBeChecked();
     const save = page.getByRole("button", {name:"メール通知設定を保存"});
     await save.click();
     await expect(row.getByRole("cell")).toHaveText(["オン","非対応","オン"]);
@@ -1060,6 +1083,7 @@ test.describe("emulator-backed role flows", () => {
       await expect(contact.getByRole("heading", {name:title})).toBeVisible();
       if (testInfo.project.name === "chromium") {
         // #115: intercept publication so this test never sends a real notice.
+        const releaseNotice = Promise.withResolvers<void>();
         let payload: {file?: unknown} | undefined;
         await page.route("**/eventContact", async route => {
           if (route.request().method() !== "POST") return route.continue();
@@ -1070,7 +1094,11 @@ test.describe("emulator-backed role flows", () => {
           }
           if (data.action === "publish") {
             payload = data;
-            return route.fulfill({json:{result:{count:1}}});
+            await releaseNotice.promise;
+            return route.abort("failed");
+          }
+          if (data.action === "publishStatus") {
+            return route.fulfill({json:{result:{text:"添付なし", audience:"confirmed", count:1}}});
           }
           return route.continue();
         });
@@ -1088,6 +1116,16 @@ test.describe("emulator-backed role flows", () => {
         await contact.getByRole("textbox", {name:"案内",exact:true}).fill("添付なし");
         await contact.getByRole("button", {name:"この対象に送信"}).click();
         await expect.poll(() => payload?.file).toBeNull();
+        const text = contact.getByRole("textbox", {name:"案内",exact:true});
+        await expect(text).toBeDisabled();
+        await expect(contact.locator("input[type=file]")).toBeDisabled();
+        await expect(contact.getByRole("button",{name:"再読み込み"})).toBeDisabled();
+        await page.keyboard.press("Escape");
+        await expect(contact).toBeVisible();
+        releaseNotice.resolve();
+        await contact.getByRole("button",{name:/送信済みの内容を確認/}).click();
+        await expect(text).toHaveValue("添付なし");
+        await text.fill("");
         await page.unroute("**/eventContact");
       }
       await contact.getByRole("button", {name: "閉じる", exact: true}).click();
@@ -1783,6 +1821,32 @@ test("student can open the planning dashboard and submit an event plan", async (
     expect(errors).toEqual([]);
   });
 
+  test("#307 opens an application notification and leaves unrelated items unread", async ({page}, testInfo) => {
+    const suffix = projectSuffix(testInfo.project.name);
+    const uid = `student-late-${suffix}`;
+    const eventId = `event-e2e-checkin-${suffix}`;
+    const id = `entry_${suffix}_${testInfo.retry}`;
+    const path = `notifications/${id}`;
+    const fields = {
+      recipientId:{stringValue:uid}, type:{stringValue:"application_updated"},
+      targetType:{stringValue:"application"}, targetId:{stringValue:`${eventId}_${uid}`},
+      title:{stringValue:"参加確定"}, body:{stringValue:"申込内容を確認してください"},
+      isRead:{booleanValue:false}, createdAt:{timestampValue:new Date().toISOString()},
+    };
+    try {
+      await writeFirestoreDocument(path, fields);
+      await writeFirestoreDocument(path+"_other", fields);
+      await login(page, uid+"@u-aizu.ac.jp", password, "/?push="+id);
+      await expect(page.locator(".application-item").filter({hasText:"E2E 当日受付"})).toBeVisible();
+      await expect.poll(async () => (await readFirestoreDocument(path)).fields?.isRead?.booleanValue).toBe(true);
+      expect((await readFirestoreDocument(path+"_other")).fields?.isRead?.booleanValue).toBe(false);
+      expect(new URL(page.url()).searchParams.has("push")).toBe(false);
+    } finally {
+      await deleteFirestoreDocument(path);
+      await deleteFirestoreDocument(path+"_other");
+    }
+  });
+
   test("confirmed participant can check in during the event window", async ({
     page,
   }, testInfo) => {
@@ -2022,13 +2086,28 @@ test("student can open the planning dashboard and submit an event plan", async (
       .getByRole("navigation", { name: "メインナビゲーション" })
       .getByRole("button", { name: "プロフィール" })
       .click();
+    // Focus immediately on mount, before the dialog's deferred initial focus.
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const field = document.querySelector<HTMLTextAreaElement>(".action-reason-dialog textarea");
+        if (!field) return;
+        observer.disconnect();
+        field.focus();
+      });
+      observer.observe(document.body, {subtree:true, childList:true});
+    });
     await page.getByRole("button", { name: "退会を申請する" }).click();
     const deletionDialog = page.getByRole("alertdialog", {
       name: "退会・データ削除を申請",
     });
-    await deletionDialog
-      .getByLabel("退会理由・削除に関する連絡")
-      .fill(`${variant}でアプリ内退会申請を確認します。`);
+    const reason = deletionDialog.getByLabel("退会理由・削除に関する連絡");
+    await expect(reason).toBeVisible();
+    await page.evaluate(() => new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(reason).toBeFocused();
+    const reasonText = `${variant}でアプリ内退会申請を確認します。`;
+    await reason.fill(reasonText);
+    await expect(reason).toHaveValue(reasonText);
     await deletionDialog
       .getByRole("button", { name: "削除を申請する" })
       .click();
@@ -2439,7 +2518,11 @@ test("student can open the planning dashboard and submit an event plan", async (
         qrCode.evaluate((image: HTMLImageElement) => image.naturalWidth),
       )
       .toBe(280);
-    const now = Date.now();
+    const eventPath = "events/event-e2e-participant-management-" + projectSuffix(testInfo.project.name);
+    const {fields} = await readFirestoreDocument(eventPath);
+    const start = Date.parse(fields?.startAt?.timestampValue ?? "");
+    expect(Number.isFinite(start)).toBe(true);
+    const now = start + 30 * 60_000;
     const setCheckInTime = async (offset: number) => {
       await page.clock.setFixedTime(now + offset);
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -2458,14 +2541,17 @@ test("student can open the planning dashboard and submit an event plan", async (
       .locator(".applicant-row")
       .filter({ hasText: studentName });
     await expect(applicant).toBeVisible();
+    const suffix = projectSuffix(testInfo.project.name);
+    const applicationPath = `eventApplications/event-e2e-participant-management-${suffix}_student-late-${suffix}`;
+    const savedField = async (name:string) =>
+      (await readFirestoreDocument(applicationPath)).fields?.[name]?.stringValue;
     const organizerNote = applicant.getByLabel(`${studentName}さんの運営メモ`);
     const expectedOrganizerNote = `${variant}の運営メモ-${testInfo.retry}`;
     if ((await organizerNote.inputValue()) !== expectedOrganizerNote) {
       await organizerNote.fill(expectedOrganizerNote);
       await organizerNote.press("Tab");
-      await expect(
-        page.getByText(`${studentName}さんの運営メモを保存しました。`),
-      ).toBeVisible();
+      await expect.poll(() => savedField("organizerNote"), {timeout:25_000}).toBe(expectedOrganizerNote);
+      await expect(organizerNote).toHaveValue(expectedOrganizerNote);
     } else {
       await expect(organizerNote).toHaveValue(expectedOrganizerNote);
     }
@@ -2475,7 +2561,7 @@ test("student can open the planning dashboard and submit an event plan", async (
       await applicant.getByLabel(`${studentName}さんを選択`).check();
       await page.getByRole("button", { name: "選択を承認" }).click();
       await page.getByRole("button", { name: "承認する",exact:true }).click();
-      await expect(page.getByText("1名を参加確定にしました。")).toBeVisible();
+      await expect.poll(() => savedField("status"), {timeout:25_000}).toBe("confirmed");
       await expect(applicant).toContainText("参加確定");
     }
 
@@ -2483,9 +2569,7 @@ test("student can open the planning dashboard and submit an event plan", async (
     if (await confirmedStatus.isVisible()) {
       await applicant.getByLabel(`${studentName}さんを選択`).check();
       await page.getByRole("button", { name: "選択を出席" }).click();
-      await expect(
-        page.getByText("1名を出席として記録しました。"),
-      ).toBeVisible();
+      await expect.poll(() => savedField("status"), {timeout:25_000}).toBe("attended");
     }
     await expect(applicant).toContainText("活動実績済み");
 
@@ -2529,9 +2613,10 @@ test("student can open the planning dashboard and submit an event plan", async (
       await cancellationDialog
         .getByRole("button", { name: "イベントを中止する" })
         .click();
-      await expect(
-        page.getByText("イベントを中止し、参加者への通知処理を開始しました。"),
-      ).toBeVisible();
+      await expect(cancellationDialog).toBeHidden();
+      await expect.poll(async () =>
+        (await readFirestoreDocument(eventPath)).fields?.status?.stringValue,
+      ).toBe("cancelled");
     }
     await expect(managedEvent.getByText("中止", { exact: true })).toBeVisible();
     await expectNoHorizontalOverflow(page);

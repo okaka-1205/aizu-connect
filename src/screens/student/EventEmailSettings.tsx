@@ -16,7 +16,8 @@ const configure = httpsCallable<Record<string, unknown>, Settings>(
   functions, "configureEventEmail",
 );
 
-export function EventEmailSettings({ onChannelChange }: {
+export function EventEmailSettings({ onChannelChange, onDirty }: {
+  onDirty: (changed:boolean) => void;
   onChannelChange: (state: ChannelState<EmailSetting>) => void;
 }) {
   const [settings, setSettings] = useState<Settings>();
@@ -47,6 +48,7 @@ export function EventEmailSettings({ onChannelChange }: {
   const changed = settings && (
     settings.confirmed !== draft.confirmed || settings.cancelled !== draft.cancelled
   );
+  useEffect(() => onDirty(!!changed || busy), [onDirty, changed, busy]);
   const canReceive = Boolean(settings?.available && settings.address);
   return (
     <section className="event-tool" aria-labelledby="student-event-email-title">
@@ -87,6 +89,7 @@ export function EventEmailSettings({ onChannelChange }: {
                 {label}
               </label>
             ))}
+            {changed && <p>メール通知に未保存の変更があります。</p>}
             <button type="submit" disabled={loading || busy || !changed}>メール通知設定を保存</button>
           </form>
         </>

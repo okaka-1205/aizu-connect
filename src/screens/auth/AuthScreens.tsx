@@ -1,3 +1,4 @@
+import { parseEntry } from "../../lib/entryLinks";
 import {
   Check,
   ChevronRight,
@@ -185,6 +186,7 @@ export function AuthScreen(props: {
     }
   };
 
+  const link = parseEntry(new URLSearchParams(window.location.search));
   return (
     <main className="auth-shell">
       <div className="auth-visual">
@@ -202,6 +204,11 @@ export function AuthScreen(props: {
       </div>
       <div className="auth-form-wrap">
         <div className="auth-form-card">
+          {link && link.kind !== "invalid" && <p role="status">
+            {link.kind === "join" ? "ログイン後に募集内容を確認し、参加を申し込めます。" :
+              link.kind === "checkIn" ? "参加を申し込んだアカウントでログインし、受付に進んでください。" :
+              "通知を受け取ったアカウントでログインすると、内容を確認できます。"}
+          </p>}
           <div className="auth-mobile-brand">
             <BrandMark />
             <strong>Aizu Connect</strong>

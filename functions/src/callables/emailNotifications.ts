@@ -150,6 +150,9 @@ export async function deliverEventEmail(
       (kind === "confirmed" && application.get("status") !== "confirmed")) {
       return false;
     }
+    if (kind === "confirmed" &&
+      (await tx.get(db.doc(`notificationPreferences/${uid}`)))
+        .get("applicationUpdates") === false) return false;
     const eventId = application.get("eventId");
     if (typeof eventId !== "string" || !eventId || eventId.includes("/")) {
       return false;

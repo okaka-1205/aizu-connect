@@ -3,7 +3,6 @@ import {
   collection,
   doc,
   getCountFromServer,
-  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -600,18 +599,12 @@ export function OrganizationDashboard({
   }, [selectedEventId]);
 
   useEffect(() => {
-    if (!selectedEventId) return;
-    let active = true;
     setCheckIn(undefined);
-    void getDoc(doc(db, "eventCheckIns", selectedEventId))
-      .then(snapshot => {
-        if (active) setCheckIn({eventId: selectedEventId, code: String(snapshot.data()?.code ?? "")});
-      })
-      .catch(() => {
-        if (active) setCheckIn({eventId: selectedEventId, error: true});
-      });
-    return () => {active = false;};
-  }, [selectedEventId, checkInAttempt]);
+    if (!selectedEventId || !canDistributeCode) return;
+    return onSnapshot(doc(db, "eventCheckIns", selectedEventId), snapshot => {
+      setCheckIn({eventId: selectedEventId, code: String(snapshot.data()?.code ?? "")});
+    }, () => setCheckIn({eventId: selectedEventId, error: true}));
+  }, [selectedEventId, canDistributeCode, checkInAttempt]);
 
   const sendOrganizationMessage = async () => {
     if (!appUser) return;
@@ -1398,7 +1391,7 @@ export function OrganizationDashboard({
           {canDistributeCode && <>
             {!currentCheckIn && <p role="status">受付コードを読み込んでいます。</p>}
             {currentCheckIn?.error && <p role="alert">受付コードを取得できませんでした。 <button type="button" onClick={() => retryCheckIn(n => n + 1)}>再試行</button></p>}
-            {currentCheckIn?.code === "" && <p>このイベントの受付コードはまだありません。</p>}
+            {currentCheckIn?.code === "" && <p>このイベントの受付コードはまだありません。 <button type="button" onClick={() => retryCheckIn(n => n + 1)}>受付コードを再取得</button></p>}
           </>}
             <button type="button" onClick={() => setManagementSection("participants")}>参加者の出欠を管理</button>
           </div>
