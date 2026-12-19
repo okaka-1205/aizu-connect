@@ -1,3 +1,4 @@
+import { ReadFeedback, type ReadPhase } from "../../components/ui/ReadFeedback";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { httpsCallable } from "firebase/functions";
 import { createPortal } from "react-dom";
@@ -71,7 +72,13 @@ export function EventContacts({
   const [unresolved, setUnresolved] = useState(false);
   const [cursor, setCursor] = useState<InquiryCursor | null>(null);
   const [nextInquiry, setNextInquiry] = useState<InquiryCursor | null>(null);
-  const [loadingThreads, setLoadingThreads] = useState(false);
+  const [threadPhase, setThreadPhase] = useState<ReadPhase>("loading");
+  const [messagePhase, setMessagePhase] = useState<ReadPhase>("loading");
+  const [noticePhase, setNoticePhase] = useState<ReadPhase>("loading");
+  const [failedMessagePage, setFailedMessagePage] = useState<"older" | "newer">();
+  const [loadingMessagePage, setLoadingMessagePage] = useState(false);
+  const [retryThreads, refreshThreads] = useState(0);
+  const [retryMessages, refreshMessages] = useState(0);
   type MessagePage = {title:string;startAt:number|null;replies:Reply[];next:string|null;nextNewer:string|null;focus:Reply|null;thread:Thread|null};
   const focusReply = useRef<HTMLElement>(null);
   const [context, setContext] = useState<MessagePage>();
@@ -96,41 +103,44 @@ export function EventContacts({
     call<T>({ eventId, action: name, personal: !manager, ...input });
   useEffect(() => {
     let current = true;
-    setError("");
     if (view === "notices") {
+      setNoticePhase("loading");
       void call<Notices>({ eventId, action: "list", noticeId, personal: !manager })
         .then((value) => {
-          if (current) setResult(value);
+          if (current) {
+            setResult(value);
+            setNoticePhase("ready");
+          }
         })
-        .catch((e) => {
-          if (current) setError(getFirebaseErrorMessage(e));
+        .catch(() => {
+          if (current) setNoticePhase("error");
         });
     } else {
       if (!manager || thread) {
         const focus = !showLatest && thread === (initialThread ?? "") ? messageId : undefined;
-        setContext(undefined);
-        setOlder(null);
-        setNewer(null);
+        setMessagePhase("loading");
         void call<MessagePage>({
           eventId, action: "inquiryPage", targetId: thread, personal: !manager, messageId: focus,
         }).then((page) => {
           if (!current) return;
           setContext(page);
+          setMessagePhase("ready");
+          setFailedMessagePage(undefined);
           if (page.thread) setSelectedThread(page.thread);
           setReplies(page.replies);
           setOlder(page.next);
           setNewer(page.nextNewer);
           if (focus && !page.focus) setError("通知のメッセージは見つかりませんでした。");
         })
-          .catch((e) => {
-            if (current) setError(getFirebaseErrorMessage(e));
+          .catch(() => {
+            if (current) setMessagePhase("error");
           });
       }
     }
     return () => {
       current = false;
     };
-  }, [eventId, initialThread, manager, messageId, noticeId, showLatest, thread, version, view]);
+  }, [eventId, initialThread, manager, messageId, noticeId, retryMessages, showLatest, thread, version, view]);
   useEffect(() => {
     if (view === "inquiries" && thread && context &&
       (!messageId || context.focus?.id === messageId)) threadViewed.current?.(thread);
@@ -138,9 +148,7 @@ export function EventContacts({
   useEffect(() => {
     if (view !== "inquiries" || !manager) return;
     let active = true;
-    setLoadingThreads(true);
-    setNextInquiry(null);
-    if (!cursor) setThreads([]);
+    setThreadPhase("loading");
     void call<InquiryPage>({
       action: "inquiries", eventId, search: inquirySearch, unresolved, after: cursor,
     }).then((page) => {
@@ -150,19 +158,15 @@ export function EventContacts({
         page.threads,
       );
       setSelectedThread((previous) =>
-        page.threads.find((row) => row.id === thread) ?? previous,
+        previous ? page.threads.find((row) => row.id === previous.id) ?? previous : undefined,
       );
       setNextInquiry(page.next);
-    }).catch((error) => {
-      if (active) {
-        setError(getFirebaseErrorMessage(error));
-        setNextInquiry(cursor);
-      }
-    }).finally(() => {
-      if (active) setLoadingThreads(false);
+      setThreadPhase("ready");
+    }).catch(() => {
+      if (active) setThreadPhase("error");
     });
     return () => { active = false; };
-  }, [cursor, eventId, inquirySearch, manager, thread, unresolved, version, view]);
+  }, [cursor, eventId, inquirySearch, manager, retryThreads, unresolved, version, view]);
   useEffect(() => {
     if (!context?.focus) return;
     focusReply.current?.scrollIntoView({block: "center"});
@@ -190,6 +194,28 @@ export function EventContacts({
       setPending(false);
     }
   };
+  const loadMessagePage = async (direction: "older" | "newer") => {
+    const boundary = direction === "older" ? older : newer;
+    if (!boundary || loadingMessagePage) return;
+    setLoadingMessagePage(true);
+    setFailedMessagePage(undefined);
+    try {
+      const page = await action<MessagePage>("inquiryPage", {
+        targetId: thread, [direction === "older" ? "before" : "after"]: boundary,
+      });
+      setReplies(previous => {
+        const combined = direction === "older" ? [...page.replies, ...previous] : [...previous, ...page.replies];
+        return [...new Map(combined.map(reply => [reply.id, reply])).values()];
+      });
+      if (direction === "older") setOlder(page.next);
+      else setNewer(page.nextNewer);
+    } catch {
+      setFailedMessagePage(direction);
+    } finally {
+      setLoadingMessagePage(false);
+    }
+  };
+
   const send = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => {
@@ -254,12 +280,14 @@ export function EventContacts({
         <div className="event-tool-row">
           <button
             type="button"
-            disabled={pending}
+            disabled={pending || loadingMessagePage}
             aria-pressed={view === "notices"}
             onClick={() => {
               if (view === "notices" || !canDiscardDraft()) return;
               setBody("");
               setFile(null);
+              setError("");
+              setFeedback("");
               setView("notices");
             }}
           >
@@ -267,12 +295,14 @@ export function EventContacts({
           </button>
           <button
             type="button"
-            disabled={pending}
+            disabled={pending || loadingMessagePage}
             aria-pressed={view === "inquiries"}
             onClick={() => {
               if (view === "inquiries" || !canDiscardDraft()) return;
               setBody("");
               setFile(null);
+              setError("");
+              setFeedback("");
               setView("inquiries");
             }}
           >
@@ -281,7 +311,7 @@ export function EventContacts({
           <button type="button" onClick={() => {
             setCursor(null);
             refresh((n) => n + 1);
-          }}>
+          }} disabled={pending || loadingMessagePage}>
             再読み込み
           </button>
         </div>
@@ -358,7 +388,10 @@ export function EventContacts({
                 </button>
               </form>
             )}
-            {result?.history.length === 0 && <p>お知らせはありません。</p>}
+            <ReadFeedback phase={noticePhase} loading="お知らせを読み込み中です。"
+              error="お知らせを取得できませんでした。"
+              empty={result?.history.length === 0 ? "お知らせはありません。" : undefined}
+              onRetry={() => refreshMessages(n => n + 1)} />
             {result?.history.map((note) => (
               <article className="event-tool-stack" key={note.id}>
                 <strong>
@@ -463,6 +496,9 @@ export function EventContacts({
                   <input type="search" maxLength={120} value={inquirySearch}
                     onChange={(e) => {
                       setInquirySearch(e.target.value);
+                      setThreads([]);
+                      setNextInquiry(null);
+                      setThreadPhase("loading");
                       setCursor(null);
                     }} />
                 </label>
@@ -470,6 +506,9 @@ export function EventContacts({
                   <input type="checkbox" checked={unresolved}
                     onChange={(e) => {
                       setUnresolved(e.target.checked);
+                      setThreads([]);
+                      setNextInquiry(null);
+                      setThreadPhase("loading");
                       setCursor(null);
                     }} />
                   未対応のみ
@@ -478,15 +517,19 @@ export function EventContacts({
                   問い合わせ
                   <select
                     value={thread}
-                    disabled={pending}
+                    disabled={pending || loadingMessagePage}
                     onChange={(e) => {
                       if (!canDiscardDraft()) return;
                       setContext(undefined);
+                      setMessagePhase("loading");
+                      setFailedMessagePage(undefined);
                       setOlder(null);
                       setNewer(null);
                       setShowLatest(false);
                       setReplies([]);
                       setBody("");
+                      setError("");
+                      setFeedback("");
                       setThread(e.target.value);
                       setSelectedThread(threads.find((row) => row.id === e.target.value));
                     }}
@@ -502,18 +545,14 @@ export function EventContacts({
                     ))}
                   </select>
                 </label>
-                {loadingThreads && <small role="status">問い合わせを読み込み中です。</small>}
-                {!loadingThreads && !threads.length && !error && (
-                  <small>{nextInquiry ? "表示済みの範囲に該当する問い合わせはありません。" :
-                    "該当する問い合わせはありません。"}</small>
-                )}
-                {nextInquiry && (
-                  <button type="button" disabled={pending || loadingThreads}
-                    onClick={() => {
-                      setError("");
-                      if (cursor === nextInquiry) refresh((n) => n + 1);
-                      else setCursor(nextInquiry);
-                    }}>
+                <ReadFeedback phase={threadPhase} loading="問い合わせ一覧を読み込み中です。"
+                  error="問い合わせ一覧を取得できませんでした。"
+                  empty={!threads.length ? (nextInquiry ? "表示済みの範囲に該当する問い合わせはありません。" :
+                    "該当する問い合わせはありません。") : undefined}
+                  onRetry={() => refreshThreads(n => n + 1)} />
+                {nextInquiry && threadPhase !== "error" && (
+                  <button type="button" disabled={pending || threadPhase === "loading"}
+                    onClick={() => setCursor(nextInquiry)}>
                     古い問い合わせをさらに読み込む
                   </button>
                 )}
@@ -527,11 +566,12 @@ export function EventContacts({
                     : "主催者だけに届きます。送信しても参加申請は行われません。"}
                 </p>
                 {context?.startAt && <p>開催日 {new Date(context.startAt).toLocaleString("ja-JP", {timeZone:"Asia/Tokyo"})}</p>}
-                {older && <button type="button" disabled={pending} onClick={() => void run(async () => {
-                  const page = await action<MessagePage>("inquiryPage", {targetId:thread,before:older});
-                  setReplies(rows => [...page.replies, ...rows]);
-                  setOlder(page.next);
-                }, false)}>古いメッセージを読み込む</button>}
+                <ReadFeedback phase={messagePhase} loading="メッセージを読み込み中です。"
+                  error="メッセージを取得できませんでした。"
+                  empty={!replies.length ? "まだメッセージはありません。" : undefined}
+                  onRetry={() => refreshMessages(n => n + 1)} />
+                {older && <button type="button" disabled={pending || loadingMessagePage || messagePhase !== "ready"}
+                  onClick={() => void loadMessagePage("older")}>古いメッセージを読み込む</button>}
                 {replies.map((reply) => (
                   <article key={reply.id} tabIndex={context?.focus?.id === reply.id ? -1 : undefined}
                     ref={context?.focus?.id === reply.id ? focusReply : undefined}>
@@ -551,11 +591,12 @@ export function EventContacts({
                     }}>この連絡を通報</button>}
                   </article>
                 ))}
-                {newer && <button type="button" disabled={pending} onClick={() => void run(async () => {
-                  const page = await action<MessagePage>("inquiryPage", {targetId: thread, after: newer});
-                  setReplies(rows => [...rows, ...page.replies]);
-                  setNewer(page.nextNewer);
-                }, false)}>新しいメッセージを読み込む</button>}
+                {newer && <button type="button" disabled={pending || loadingMessagePage || messagePhase !== "ready"}
+                  onClick={() => void loadMessagePage("newer")}>新しいメッセージを読み込む</button>}
+                <ReadFeedback phase={failedMessagePage ? "error" : loadingMessagePage ? "loading" : "ready"}
+                  loading="追加のメッセージを読み込み中です。"
+                  error="追加のメッセージを取得できませんでした。"
+                  onRetry={() => { if (failedMessagePage) void loadMessagePage(failedMessagePage); }} />
                 {!!replies.length&&<button type="button" disabled={pending} onClick={()=>{
                   if(window.confirm(manager && selectedThread?.id === thread ? `${threadLabel(selectedThread)}からの連絡をブロックしますか？` : "相手からの個別連絡をブロックしますか？"))void run(async()=>{
                     await action("blockInquiry",{targetId:thread});
@@ -573,7 +614,7 @@ export function EventContacts({
                       onChange={(e) => setBody(e.target.value)}
                     />
                   </label>
-                  <button type="submit" disabled={pending || !context}>
+                  <button type="submit" disabled={pending || loadingMessagePage || !context}>
                     送信
                   </button>
                 </form>

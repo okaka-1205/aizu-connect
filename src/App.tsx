@@ -463,8 +463,8 @@ function App() {
     !isAutoActivatingStudent
       ? appUser.uid
       : null;
-  const { applications, hasMoreApplications, loadMoreApplications } =
-    useStudentApplications(activeStudentUid, setMessage);
+  const { applications, applicationsPhase, retryApplications, hasMoreApplications, loadMoreApplications } =
+    useStudentApplications(activeStudentUid);
   const [readyStudentDataUid, setReadyStudentDataUid] = useState<string | null>(null);
   const {
     arrival, consumedEntry, consumeArrival, contactNotice, pollNotice,
@@ -1649,6 +1649,8 @@ function App() {
                 onCheckIn: (application: EventApplication, code: string) =>
                   checkInApplication(application, code),
                 hasMoreApplications,
+                applicationsPhase,
+                retryApplications,
                 onLoadMoreApplications: loadMoreApplications,
                 hasMoreActivities,
                 onLoadMoreActivities: () => void loadMoreActivities(),

@@ -1,12 +1,13 @@
+import { ReadFeedback } from "../../components/ui/ReadFeedback";
+import { useRetainedRead } from "../../hooks/useRetainedRead";
 import {
-  useEffect,
+  useCallback,
   useId,
   useState,
   type Dispatch,
   type SetStateAction,
 } from "react";
 import { useQuestionnaireOperation } from "../../hooks/useQuestionnaireOperation";
-import { getFirebaseErrorMessage } from "../../lib/appLogic";
 import { tokyoTime } from "../../lib/applicationForms";
 import { csvEscape } from "../../lib/eventUtils";
 import {
@@ -44,7 +45,7 @@ export function QuestionnaireDelivery({
   setSelectedPoll: Dispatch<SetStateAction<Poll | undefined>>;
 }) {
   const pollId = poll?.id ?? "";
-  const { busy, error, notice, setError, run } =
+  const { busy, error, notice, run } =
     useQuestionnaireOperation(pollId);
   const [reminderDrafts, setReminderDrafts] = useState<Record<string, string>>(
     {},
@@ -55,26 +56,10 @@ export function QuestionnaireDelivery({
     reminderDrafts[pollId] ?? formatReminderInput(poll?.reminderAt);
   const setReminderInput = (value: string) =>
     setReminderDrafts((drafts) => ({ ...drafts, [pollId]: value }));
-  const [responses, setResponses] = useState<{
-    pollId: string;
-    value: Responses;
-  }>();
-  const summary = responses?.pollId === pollId ? responses.value : undefined;
-
-  useEffect(() => {
-    if (!pollId) return;
-    let active = true;
-    void requestQuestionnaire<Responses>("pollSummary", { eventId, pollId })
-      .then((value) => {
-        if (active) setResponses({ pollId, value });
-      })
-      .catch((error) => {
-        if (active) setError(getFirebaseErrorMessage(error));
-      });
-    return () => {
-      active = false;
-    };
-  }, [eventId, pollId, version, setError]);
+  const loadSummary = useCallback(() =>
+    requestQuestionnaire<Responses>("pollSummary", { eventId, pollId }), [eventId, pollId]);
+  const summaryRead = useRetainedRead(pollId || null, loadSummary, version);
+  const summary = summaryRead.value;
 
   const scoped = <T,>(action: string, input: QuestionnaireInput) =>
     requestQuestionnaire<T>(action, { eventId, ...input });
@@ -246,6 +231,11 @@ export function QuestionnaireDelivery({
           </div>
         </details>
       )}
+      <ReadFeedback phase={summaryRead.phase}
+        loading="回答状況を読み込み中です。"
+        error="回答状況を取得できませんでした。"
+        empty={summary && !summary.responses.length ? "まだ回答はありません。" : undefined}
+        onRetry={summaryRead.retry} />
       {summary && (
         <>
           <p>
@@ -330,35 +320,23 @@ export function QuestionnaireAnswer({
     invalidQuestion?.pollId === pollId ? invalidQuestion.index : -1;
   const { busy, error, notice, setError, run } =
     useQuestionnaireOperation(pollId);
-  const [stored, setStored] = useState<{ pollId: string; answers: Value[] }>();
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, Value[]>>({});
-  const answersReady = stored?.pollId === pollId;
-  const answers = answerDrafts[pollId] ?? (answersReady ? stored.answers : []);
-
-  useEffect(() => {
-    if (!pollId) return;
-    let active = true;
-    void requestQuestionnaire<{ answers: Value[] | null }>("pollAnswer", {
-      eventId,
-      pollId,
-    })
-      .then((value) => {
-        if (active) setStored({ pollId, answers: value.answers ?? [] });
-      })
-      .catch((error) => {
-        if (active) setError(getFirebaseErrorMessage(error));
-      });
-    return () => {
-      active = false;
-    };
-  }, [eventId, pollId, version, setError]);
+  const loadAnswer = useCallback(() =>
+    requestQuestionnaire<{ answers: Value[] | null }>("pollAnswer", { eventId, pollId }),
+    [eventId, pollId]);
+  const answerRead = useRetainedRead(pollId || null, loadAnswer, version);
+  const answers = answerDrafts[pollId] ?? answerRead.value?.answers ?? [];
 
   const scoped = <T,>(action: string, input: QuestionnaireInput) =>
     requestQuestionnaire<T>(action, { eventId, ...input });
   if (!poll) return null;
   return (
     <div className="event-tool-stack">
-      {answersReady && poll.eventTitle && (
+      <ReadFeedback phase={answerRead.phase}
+        loading="保存済みの回答を読み込み中です。"
+        error="保存済みの回答を取得できませんでした。"
+        onRetry={answerRead.retry} />
+      {answerRead.value && poll.eventTitle && (
         <form
           className="questionnaire-answer-form"
           noValidate
@@ -484,7 +462,6 @@ export function QuestionnaireAnswer({
         </form>
       )}
 
-      {!answersReady && error && <p role="alert">{error}</p>}
     </div>
   );
 }
