@@ -54,6 +54,8 @@ import { useAccountSession } from "./hooks/useAccountSession";
 import { useAccountDeletion } from "./hooks/useAccountDeletion";
 import { useAuthForm } from "./hooks/useAuthForm";
 import { useEventSearch } from "./hooks/useEventSearch";
+import { usePollEventReads } from "./hooks/usePollEventReads";
+import { loadStudentPollEvents, studentPollReadKey } from "./repositories/pollReadRepository";
 import { useNoticeState } from "./hooks/useNoticeState";
 import { useRoomDrafts } from "./hooks/useRoomDrafts";
 import { useRoomConversation } from "./hooks/useRoomConversation";
@@ -114,7 +116,7 @@ import {
   ReportDialog,
 } from "./screens/shared/StudentOverlays";
 import { ApplicationFlow } from "./screens/student/ApplicationFlow";
-import { HomeTab, SearchTab, type StudentPollTask } from "./screens/student/DiscoverTabs";
+import { HomeTab, SearchTab } from "./screens/student/DiscoverTabs";
 import {
   logout,
 } from "./services/authService";
@@ -498,8 +500,6 @@ function App() {
   const [focusedApplication, setFocusedApplication] = useState<EventApplication | null>(null);
   const [dismissedPushGuide, setDismissedPushGuide] = useState("");
   const [openNotificationSettings, setOpenNotificationSettings] = useState(false);
-  const [pollTaskError, setPollTaskError] = useState("");
-  const [pollTaskRetry, retryPollTasks] = useState(0);
   useEffect(() => {
     if (activeTab !== "activity") {
       setFocusedApplication(null);
@@ -507,67 +507,28 @@ function App() {
     }
     if (activeTab !== "profile") setOpenNotificationSettings(false);
   }, [activeTab]);
-  const [pollTasks, setPollTasks] = useState<{uid: string; items: StudentPollTask[]}>();
   const [pollEventLimit, setPollEventLimit] = useState(30);
   useEffect(() => {
-    setPollTasks(previous => previous?.uid === activeStudentUid ? previous : undefined);
     setPollEventLimit(30);
   }, [activeStudentUid]);
-  const availablePollEventIds = [...new Set(applications
-    .filter(app => ["confirmed", "pending", "attended", "waitlisted", "absent"].includes(app.status))
-    .map(app => app.eventId))];
-  const pollEventIds = JSON.stringify(availablePollEventIds.slice(0, pollEventLimit));
-  const pollTaskScope = JSON.stringify([activeStudentUid, pollEventIds]);
-  const visiblePollEvents = new Set(availablePollEventIds.slice(0, pollEventLimit));
-  const pendingPolls = pollTasks && pollTasks.uid === activeStudentUid
-    ? pollTasks.items.filter(task => visiblePollEvents.has(task.eventId)) : [];
-  const canOpenEventPolls = (eventId: string) => applications.some(app =>
-    app.eventId === eventId && ["confirmed", "pending", "attended", "waitlisted", "absent"].includes(app.status),
+  const pollStatusByEvent = new Map<string, EventApplication["status"]>();
+  for (const application of applications) {
+    if (["confirmed", "pending", "attended", "waitlisted", "absent"].includes(application.status) &&
+      !pollStatusByEvent.has(application.eventId)) {
+      pollStatusByEvent.set(application.eventId, application.status);
+    }
+  }
+  const availablePollEventIds = [...pollStatusByEvent.keys()];
+  const pollKeys = [...pollStatusByEvent].slice(0, pollEventLimit)
+    .map(([eventId, status]) => studentPollReadKey(eventId, status));
+  const openedPollStatus = pollNotice ? pollStatusByEvent.get(pollNotice.eventId) : undefined;
+  const openedPollKey = pollNotice && openedPollStatus
+    ? studentPollReadKey(pollNotice.eventId, openedPollStatus)
+    : undefined;
+  const { items: pendingPolls, remove: removePoll, errors: pollTaskErrors, retry: retryPollTasks } = usePollEventReads(
+    activeStudentUid, pollKeys, activeTab === "home" && !pollNotice,
+    loadStudentPollEvents, openedPollKey,
   );
-  useEffect(() => {
-    if (!activeStudentUid || activeTab !== "home" || pollNotice) return;
-    let active = true;
-    const eventIds = JSON.parse(pollEventIds) as string[];
-    let loading = false;
-    const refreshPending = () => {
-      if (document.visibilityState !== "visible" || loading) return;
-      if (!eventIds.length) {
-        setPollTasks({uid: activeStudentUid, items: []});
-        setPollTaskError("");
-        return;
-      }
-      loading = true;
-      const listPending = httpsCallable<{action: string; eventIds: string[]}, StudentPollTask[]>(functions, "eventQuestionnaires");
-      const pages = Array.from({length: Math.ceil(eventIds.length / 30)}, (_, i) =>
-        eventIds.slice(i * 30, i * 30 + 30));
-      void Promise.allSettled(pages.map(ids => listPending({action: "pendingPolls", eventIds: ids}))).then(results => {
-        if (!active) return;
-        const refreshed = new Set<string>();
-        const received: StudentPollTask[] = [];
-        for (const [index, result] of results.entries()) {
-          if (result.status === "fulfilled") {
-            pages[index]?.forEach(id => refreshed.add(id));
-            received.push(...result.value.data);
-          }
-        }
-        setPollTasks(previous => {
-          const retained = previous?.uid === activeStudentUid
-            ? previous.items.filter(task => eventIds.includes(task.eventId) && !refreshed.has(task.eventId)) : [];
-          const byId = new Map([...retained, ...received].map(task => [JSON.stringify([task.eventId, task.id]), task]));
-          return {uid: activeStudentUid, items: [...byId.values()].sort((a, b) => a.deadline - b.deadline)};
-        });
-        setPollTaskError(results.some(result => result.status === "rejected") ? pollTaskScope : "");
-      }).finally(() => { loading = false; });
-    };
-    refreshPending();
-    const timer = window.setInterval(refreshPending, 60000);
-    document.addEventListener("visibilitychange", refreshPending);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refreshPending);
-    };
-  }, [activeStudentUid, activeTab, pollEventIds, pollNotice, pollTaskScope, pollTaskRetry]);
   const markingRead = useRef(new Set<string>());
   const markOpened = async (id?:string) => {
     const uid = activeStudentUid;
@@ -591,6 +552,7 @@ function App() {
       markingRead.current.delete(id);
     }
   };
+  const canOpenEventPolls = (eventId: string) => pollStatusByEvent.has(eventId);
   const loadProductData = useCallback(
     async (uid: string, cancelled: () => boolean) => {
       const data = await loadStudentDashboardData(uid);
@@ -1355,10 +1317,8 @@ function App() {
 
   return (
     <PollSaved.Provider value={(eventId, id) => {
-      setPollTasks(previous => previous && previous.uid === activeStudentUid
-        ? {...previous, items:previous.items.filter(task => task.eventId !== eventId || task.id !== id)}
-        : previous);
-      retryPollTasks(n => n + 1);
+      const status = pollStatusByEvent.get(eventId);
+      if (status) removePoll(studentPollReadKey(eventId, status), item => item.id === id);
     }}>
     <div className="app-shell">
       <a className="skip-link" href="#student-main">
@@ -1564,8 +1524,8 @@ function App() {
                     loadMoreApplications();
                   }
                 : undefined,
-              pendingPollError: pollTaskError === pollTaskScope,
-              onRetryPolls: () => retryPollTasks(n => n + 1),
+              pendingPollError: pollTaskErrors > 0,
+              onRetryPolls: retryPollTasks,
               onOpenPoll: openPoll,
               onOpenEventChange: (eventId: string) => {
                 setFocusedApplication(applications.find(app => app.eventId === eventId) ?? null);

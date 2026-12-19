@@ -13,7 +13,6 @@ import {
   updateDoc,
   where,
 } from "firebase/firestore";
-import { httpsCallable } from "firebase/functions";
 import {
   Check,
   ChevronLeft,
@@ -31,6 +30,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { ImageCropDialog } from "../../components/ImageCropDialog";
 import { NoticeBanner } from "../../components/ui/AppPrimitives";
+import { usePollEventReads } from "../../hooks/usePollEventReads";
+import { loadOrganizerPollEvents } from "../../repositories/pollReadRepository";
 import { useNoticeState } from "../../hooks/useNoticeState";
 import { useRoomDrafts } from "../../hooks/useRoomDrafts";
 import { useRoomConversation } from "../../hooks/useRoomConversation";
@@ -43,7 +44,7 @@ import {
   revokeObjectUrl,
   timestampMillis,
 } from "../../lib/eventUtils";
-import { db, functions } from "../../lib/firebase";
+import { db } from "../../lib/firebase";
 import {
   loadChatPreferencesForRooms,
   sendChatAttachment,
@@ -207,64 +208,23 @@ export function OrganizationDashboard({
     setOverviewPollVisit(n => n + 1);
     setManagementSection("answers");
   };
-  type OrganizerPoll = {
-    id: string; title: string; deadline: number; answered: number; total: number;
-    eventId: string; eventTitle: string;
-  };
-  const [workload, setWorkload] = useState<{
-    scope: string; polls: OrganizerPoll[]; errors: number;
-  }>();
   const [workloadLimit, setWorkloadLimit] = useState(10);
   const publishedWorkloadEvents = events.filter(event => event.status === "published");
   const workloadEvents = activeView === "home" && answersQueueOpen
     ? publishedWorkloadEvents.slice(0, workloadLimit)
     : activeView === "participants" && managementSection === "overview" &&
       selectedEvent?.status === "published" ? [selectedEvent] : [];
-  const workloadScope = JSON.stringify(workloadEvents.map(({id, title}) => ({id, title})));
-  useEffect(() => {
-    const scope = JSON.parse(workloadScope) as { id: string; title: string }[];
-    if (!scope.length) return;
-    let current = true;
-    let loading = false;
-    const visible = () => document.visibilityState === "visible";
-    const load = async () => {
-      if (!current || !visible() || loading) return;
-      loading = true;
-      const loadPolls = httpsCallable<
-        {action: string; eventId: string; after?: string},
-        {items: Array<Omit<OrganizerPoll, "eventId" | "eventTitle">>; next: string | null}
-      >(functions, "eventQuestionnaires");
-      const result = await Promise.allSettled(scope.map(async (event) => {
-        const polls: OrganizerPoll[] = [];
-        let after: string | undefined;
-        do {
-          const {data} = await loadPolls({action: "pollWorkloadPage", eventId: event.id, ...(after ? {after} : {})});
-          polls.push(...data.items.map(poll => ({...poll, eventId: event.id, eventTitle: event.title})));
-          after = data.next ?? undefined;
-        } while (current && visible() && after);
-        return after ? null : polls;
-      }));
-      loading = false;
-      if (!current || !visible()) return;
-      if (result.some(item => item.status === "fulfilled" && item.value === null)) {
-        void load();
-        return;
-      }
-      const polls = result.flatMap(item => item.status === "fulfilled" ? item.value ?? [] : []);
-      const errors = result.filter(item => item.status === "rejected").length;
-      setWorkload({scope: workloadScope, polls: polls.sort((a, b) => a.deadline - b.deadline), errors});
+  const workload = usePollEventReads(
+    appUser.uid, workloadEvents.map(event => event.id), workloadEvents.length > 0,
+    loadOrganizerPollEvents,
+  );
+  const eventTitles = new Map(workloadEvents.map(event => [event.id, event.title]));
+  const relevantWorkload = workload.loading && !workload.items.length && !workload.errors
+    ? undefined
+    : {
+      polls: workload.items.map(poll => ({ ...poll, eventTitle: eventTitles.get(poll.eventId) ?? "" })),
+      errors: workload.errors,
     };
-    void load();
-    const refresh = () => void load();
-    const timer = window.setInterval(refresh, 60000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      current = false;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [workloadScope]);
-  const relevantWorkload = workload?.scope === workloadScope ? workload : undefined;
   const [managementTime, setManagementTime] = useState(Date.now);
   const startMillis = selectedEvent?.startAt ? timestampMillis(selectedEvent.startAt) : NaN;
   const endMillis = selectedEvent?.endAt ? timestampMillis(selectedEvent.endAt) : undefined;
@@ -711,8 +671,8 @@ export function OrganizationDashboard({
               <p>公開中のイベントを{workloadEvents.length}件集計しています。</p>
               {workloadEvents.length === 0 && <p>確認できる公開中イベントはありません。</p>}
               {workloadEvents.length > 0 && !relevantWorkload && <p>集計中…</p>}
-              {Boolean(relevantWorkload?.errors) && <p role="alert">一部の回答状況を取得できませんでした。</p>}
-              {relevantWorkload && relevantWorkload.errors === 0 &&
+              {Boolean(relevantWorkload?.errors) && <p role="alert">一部の回答状況を取得できませんでした。 <button type="button" onClick={workload.retry}>再試行</button></p>}
+              {relevantWorkload && !workload.loading && relevantWorkload.errors === 0 &&
                 !relevantWorkload.polls.some((poll) => poll.answered < poll.total) &&
                 <p>表示範囲に未回答のアンケートはありません。</p>}
               {relevantWorkload?.polls.filter(poll => poll.answered < poll.total).map(poll => (
@@ -1180,7 +1140,7 @@ export function OrganizationDashboard({
                 <p>参加確定 {applicantMetrics.confirmed}人 · 確認待ち {applicantMetrics.pending}人</p>
                 <p>定員 {selectedEvent.capacity ?? "未設定"} · {selectedEvent.status === "published" ? "公開中" : "公開前・公開停止"}</p>
                 {selectedEvent.status === "published" && !relevantWorkload && <p role="status">回答状況を集計中です。</p>}
-                {!!relevantWorkload?.errors && <p role="alert">回答状況を取得できませんでした。</p>}
+                {!!relevantWorkload?.errors && <p role="alert">回答状況を取得できませんでした。 <button type="button" onClick={workload.retry}>再試行</button></p>}
                 {relevantWorkload?.polls.map(poll => (
                   <button key={poll.id} type="button" onClick={() => {
                     openOverviewPoll(poll.id);
