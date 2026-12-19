@@ -391,6 +391,32 @@ test.describe("emulator-backed role flows", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog",{name:"E2E ページングイベント 30"})).toBeHidden();
   });
+  test("#228 displays creation counts separately from acknowledgements", async ({page}, testInfo) => {
+    const title = `E2E 地域交流会 ${projectVariant(testInfo.project.name)}`;
+    await page.route("**/listEventDeliveryHistory", route => route.request().method() !== "POST"
+      ? route.continue() : route.fulfill({json:{result:{canOpen:true,next:null,items:[{
+        id:"history",kind:"notice",resourceId:"notice-test",audience:"confirmed",
+        planned:3,sent:2,state:"retrying",confirmed:1,createdAt:Date.now(),title:null,
+      }]}}}));
+    await page.route("**/eventContact", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      expect(route.request().postDataJSON().data.noticeId).toBe("notice-test");
+      return route.fulfill({json:{result:{
+        title,manager:true,history:[{id:"notice-test",text:"対象のお知らせ",audience:"confirmed"}],
+      }}});
+    });
+    await login(page, organizationEmail(testInfo.project.name));
+    await page.getByRole("button", {name:/^イベント/}).click();
+    await page.getByRole("textbox", {name:"企画したイベントを検索"}).fill(title);
+    await page.getByRole("button", {name:new RegExp(escapeRegExp(title)+" .* 公開中")}).click();
+    await page.getByRole("navigation", {name:"イベント管理"}).getByRole("button", {name:"概要",exact:true}).click();
+    await page.getByText("配信履歴", {exact:true}).click();
+    await expect(page.getByText("通知作成 2件 / 処理対象 3人 · 送信処理でエラー")).toBeVisible();
+    await expect(page.getByText("元のお知らせの確認 1件")).toBeVisible();
+    await page.getByRole("button", {name:"お知らせを開く"}).click();
+    await expect(page.getByRole("dialog").getByText("対象のお知らせ")).toBeVisible();
+  });
+
   test("#227 previews opted-in attendees and discards a late response from the prior source", async ({page}, testInfo) => {
     const suffix = projectSuffix(testInfo.project.name);
     const title = `E2E 地域交流会 ${projectVariant(testInfo.project.name)}`;

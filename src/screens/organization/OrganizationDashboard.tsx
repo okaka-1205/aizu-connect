@@ -72,6 +72,7 @@ import type {
 import { AccountDeletionPanel } from "../shared/AccountDeletionPanel";
 import { EventDrawer } from "../shared/EventDrawer";
 import { EventContactButton, EventContacts } from "../shared/EventContacts";
+import { EventDeliveryHistory } from "../shared/EventDeliveryHistory";
 import { EventQuestionnaires } from "../shared/EventQuestionnaires";
 import { MessagesTab } from "../shared/MessagesTab";
 import {
@@ -1349,6 +1350,9 @@ export function OrganizationDashboard({
                     openOverviewPoll(poll.id);
                   }}>{poll.title} · 回答 {poll.answered}/{poll.total}人</button>
                 ))}
+                <EventDeliveryHistory key={selectedEvent.id} eventId={selectedEvent.id}
+                  onOpenPoll={selectedEvent.status === "published" ? openOverviewPoll : undefined}
+                  onOpenRecruitment={selectedEvent.status === "published" ? () => setManagementSection("answers") : undefined}/>
                 <RecruitmentLink event={selectedEvent}/>
 
               </div>

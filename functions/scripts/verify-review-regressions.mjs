@@ -1249,6 +1249,47 @@ try {
       2,
     );
   });
+  await check("#228 history counts created notifications without exposing private content", async () => {
+    const id = "delivery-history-event";
+    await live(id);
+    const helper = "delivery-history-contact";
+    await user(helper);
+    await write(`eventStaff/${id}/operators/${helper}`,{ownerId:owner,status:"active",role:"communication"});
+    await write(`eventApplications/${id}_${student}`,application(id,student,"confirmed"));
+    const history = (uid, after) => invoke("listEventDeliveryHistory",uid,{eventId:id,after});
+    const {audiences} = await contact(owner,id,"list");
+    const {noticeId} = await contact(owner,id,"publish",{
+      requestId:"delivery_history_notice",text:"Private body",audience:"confirmed",
+      important:true,requiresAck:true,token:audiences.confirmed.token,
+    });
+    const queued = (await history(owner)).items[0];
+    assert.deepEqual([queued.kind,queued.sent,queued.confirmed,queued.state],["notice",0,0,"running"]);
+    const {dispatchNotice} = requireFunctions("./lib/services/eventContacts.js");
+    await Promise.all([
+      dispatchNotice(id,noticeId,"initial_0"),
+      dispatchNotice(id,noticeId,"initial_0"),
+    ]);
+    await contact(student,id,"confirm",{noticeId});
+    const send = (action,data = {}) => invoke("eventQuestionnaires",owner,{eventId:id,action,...data});
+    const pollId = "delivery-log-poll";
+    const preview = await send("pollPreview");
+    await send("pollCreate",{
+      pollId,title:"Private questions",audience:"confirmed",
+      audienceRevision:preview.confirmed.revision,deadline:Date.now()+86400000,
+      questions:[{label:"Sensitive question",kind:"text"}],
+    });
+    await send("pollRemind",{pollId});
+    const items = (await history(owner)).items;
+    assert.deepEqual(items.map(item => item.kind).sort(),["notice","poll","pollReminder"]);
+    for (const item of items) assert.deepEqual([item.sent,item.state],[1,"complete"]);
+    assert.equal(items.find(item => item.kind === "notice").confirmed,1);
+    assert.doesNotMatch(JSON.stringify(items),/Private body|Sensitive question/);
+    assert.deepEqual((await history(helper)).items.map(item => item.kind),["notice"]);
+    await assert.rejects(history(student),{code:"permission-denied"});
+    await assert.rejects(history(helper,items.find(item => item.kind === "poll").id),
+      {code:"invalid-argument"});
+  });
+
   await check("#227 imports only currently consenting past attendees", async () => {
     const id = "past-attendees-destination";
     const source = "past-attendees-source";
@@ -1732,19 +1773,30 @@ try {
         audience: "applicants",
       };
       input.audienceRevision = (await q(owner, "pollPreview")).applicants.revision;
-      // Interrupt between notification batches, then resume after a reload.
-      let attempts = 0;
-      db.runTransaction = (...args) => {
-        if (++attempts === 3) throw new Error("interrupted delivery");
-        return originalTransaction(...args);
-      };
+      // Interrupt the second notification batch independently of bookkeeping transactions.
+      let batches = 0;
+      db.runTransaction = (callback, ...args) => originalTransaction(async tx => {
+        const create = tx.create.bind(tx);
+        let started = false;
+        tx.create = (ref, data) => {
+          if (!started && ref.parent.id === "notifications" && data.targetId === id) {
+            started = true;
+            if (++batches === 2) throw new Error("interrupted delivery");
+          }
+          return create(ref,data);
+        };
+        return callback(tx);
+      }, ...args);
       try {
         await assert.rejects(q(owner, "pollCreate", input), /interrupted delivery/);
       } finally {
         db.runTransaction = originalTransaction;
       }
+      const history = () => invoke("listEventDeliveryHistory",owner,{eventId:id});
       assert.equal((await q(owner,"pollGet")).pending, true);
+      assert.deepEqual((await history()).items.map(row => [row.sent,row.state]),[[150,"retrying"]]);
       assert.equal((await q(owner,"pollResume")).sent, 850);
+      assert.deepEqual((await history()).items.map(row => [row.sent,row.state]),[[1000,"complete"]]);
       assert.equal((await q(owner,"pollGet")).pending, false);
       await q(owner, "pollCreate", input);
       for (const uid of [student, deputy])
