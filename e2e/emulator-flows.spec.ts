@@ -391,6 +391,53 @@ test.describe("emulator-backed role flows", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog",{name:"E2E ページングイベント 30"})).toBeHidden();
   });
+  test("#230 opens an unanswered inquiry and refreshes the organizer queue", async ({page}, testInfo) => {
+    const suffix = projectSuffix(testInfo.project.name);
+    const eventId = `event-e2e-open-${suffix}`;
+    let replied = false;
+    await page.route("**/eventContact", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const data = route.request().postDataJSON().data;
+      if (data.eventId !== eventId) {
+        if (data.action !== "organizationTasks") return route.continue();
+        return route.fulfill({json:{result:{waiting:[],next:null,checkInPending:null}}});
+      }
+      const thread = {id:"queue-student",name:"返信を待つ学生",resolved:false};
+      if (data.action === "organizationTasks") {
+        return route.fulfill({json:{result:{
+          waiting:replied ? [] : [{...thread,updatedAt:Date.now()}],next:null,checkInPending:3,
+        }}});
+      }
+      if (data.action === "inquiries") {
+        return route.fulfill({json:{result:{threads:[thread],next:null}}});
+      }
+      if (data.action === "inquiryPage") {
+        expect(data.targetId).toBe(thread.id);
+        return route.fulfill({json:{result:{
+          title:"対応待ちの企画",thread,replies:[],focus:null,next:null,nextNewer:null,
+        }}});
+      }
+      if (data.action === "inquirySend") {
+        replied = true;
+        return route.fulfill({json:{result:{ok:true}}});
+      }
+      return route.continue();
+    });
+    await login(page, organizationEmail(testInfo.project.name));
+    await page.getByText("未返信の問い合わせと受付待ち", {exact:true}).click();
+    const inquiry = page.getByRole("button", {name:/返信を待つ学生/});
+    await inquiry.click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox", {name:"問い合わせ内容"}).fill("主催者からの返信");
+    await dialog.getByRole("button", {name:"送信",exact:true}).click();
+    await expect(dialog.getByText("送信しました。", {exact:true})).toBeVisible();
+    await dialog.getByRole("button", {name:"閉じる",exact:true}).click();
+    await expect(inquiry).toHaveCount(0);
+    await page.getByRole("button", {name:/受付待ち 3人/}).click();
+    await expect(page.getByRole("navigation", {name:"イベント管理"}).getByRole("button", {name:"受付",exact:true}))
+      .toHaveAttribute("aria-pressed","true");
+  });
+
   test("#228 displays creation counts separately from acknowledgements", async ({page}, testInfo) => {
     const title = `E2E 地域交流会 ${projectVariant(testInfo.project.name)}`;
     await page.route("**/listEventDeliveryHistory", route => route.request().method() !== "POST"

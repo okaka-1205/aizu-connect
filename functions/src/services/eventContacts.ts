@@ -7,6 +7,7 @@ import {parseChatAttachment} from "../lib/chatAttachmentValidation";
 import {db} from "../lib/firebaseAdmin";
 import {hasStaffRole} from "./eventStaff";
 import {readLiveEvent} from "./resourceLifecycle";
+import {isCheckInWindowOpen} from "../applicationLogic";
 import {
   deliveryHistory, deliveryRecord, deliveryStart,
 } from "./deliveryHistory";
@@ -142,6 +143,67 @@ const context = async (
     manager,
     status,
     title: String(event.get("title")),
+  };
+};
+
+const organizationTasks = async (ctx: Context) => {
+  const {tx, uid, owner, eventId, input} = ctx;
+  if (uid !== owner) throw denied();
+  const event = await tx.get(db.doc(`events/${eventId}`));
+  const first = !input.after;
+  let query = inquiries(eventId).orderBy("updatedAt", "desc")
+    .orderBy(FieldPath.documentId(), "desc").limit(31);
+  if (!first) {
+    const {seconds, nanoseconds, id} = Object(input.after);
+    if (!Number.isSafeInteger(seconds) || seconds < -62135596800 ||
+        seconds > 253402300799 || !Number.isInteger(nanoseconds) ||
+        nanoseconds < 0 || nanoseconds >= 1e9) throw invalid();
+    query = query.startAfter(
+      new Timestamp(seconds, nanoseconds), requiredDocumentId(id),
+    );
+  }
+  const inWindow = first && isCheckInWindowOpen(
+    event.get("status"), event.get("startAt")?.toMillis(),
+    event.get("endAt")?.toMillis(), Date.now(),
+  );
+  const [page, count] = await Promise.all([
+    tx.get(query),
+    inWindow ? tx.get(db.collection("eventApplications")
+      .where("eventId", "==", eventId)
+      .where("organizationId", "==", uid)
+      .where("status", "==", "confirmed").count()) : null,
+  ]);
+  const rows = page.docs.slice(0, 30);
+  const waiting = await Promise.all(rows.map(async (thread) => {
+    const status = thread.get("awaitingOrganizer");
+    if (thread.get("resolved") === true || status === false) return null;
+    if (status !== true) {
+      const last = await tx.get(thread.ref.collection("messages")
+        .orderBy("createdAt", "desc").orderBy(FieldPath.documentId(), "desc")
+        .limit(1).select("fromOrganizer"));
+      if (last.docs[0]?.get("fromOrganizer") !== false) return null;
+    }
+    const [byStudent, byOwner] = await tx.getAll(
+      db.doc(`userBlocks/${thread.id}_${owner}`),
+      db.doc(`userBlocks/${owner}_${thread.id}`),
+    );
+    if (byStudent.exists || byOwner.exists) return null;
+    return {
+      id: thread.id, name: thread.get("name"),
+      updatedAt: thread.get("updatedAt").toMillis(),
+    };
+  }));
+  const last = rows[rows.length - 1];
+  const timestamp = last?.get("updatedAt") as Timestamp | undefined;
+  return {
+    waiting: waiting.filter((item) => item !== null),
+    next: page.size > 30 && timestamp ?
+      {
+        id: last.id, seconds: timestamp.seconds,
+        nanoseconds: timestamp.nanoseconds,
+      } :
+      null,
+    checkInPending: count?.data().count ?? null,
   };
 };
 
@@ -329,6 +391,7 @@ const inquiry = async (ctx: Context, action: string) => {
       studentId: target,
       name: thread.get("name") ?? String(actor.displayName),
       resolved: false,
+      awaitingOrganizer: !manager,
       updatedAt: now(),
     },
     {merge: true},
@@ -390,6 +453,8 @@ export async function handleEventContact(
     case "confirm":
     case "remind":
       return updateNotice(ctx, input.action);
+    case "organizationTasks":
+      return organizationTasks(ctx);
     case "inquiries":
     case "inquiryPage":
     case "inquiryHistory":

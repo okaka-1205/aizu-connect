@@ -72,6 +72,7 @@ import type {
 import { AccountDeletionPanel } from "../shared/AccountDeletionPanel";
 import { EventDrawer } from "../shared/EventDrawer";
 import { EventContactButton, EventContacts } from "../shared/EventContacts";
+import { OrganizerTaskQueue } from "./components/OrganizerTaskQueue";
 import { EventDeliveryHistory } from "../shared/EventDeliveryHistory";
 import { EventQuestionnaires } from "../shared/EventQuestionnaires";
 import { MessagesTab } from "../shared/MessagesTab";
@@ -184,6 +185,8 @@ export function OrganizationDashboard({
   ), [appUser.uid, setNotice]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [inquiryNotifications, setInquiryNotifications] = useState<NotificationItem[]>([]);
+  const [openedTaskInquiry, setOpenedTaskInquiry] = useState<{eventId: string; threadId: string}>();
+  const [taskRefresh, refreshTasks] = useState(0);
   const [openedInquiry, setOpenedInquiry] = useState<NotificationItem | null>(null);
   const markInquiryRead = (item: NotificationItem) =>
     updateDoc(doc(db, "notifications", item.id), {isRead: true})
@@ -902,39 +905,74 @@ export function OrganizationDashboard({
             onMessages={openManagedMessages}
             onSettings={() => showOrganizationView("settings")}
           />
-          <details className="event-tool">
-            <summary>参加承認待ちのイベント（{pendingTotal === "error" ? "取得失敗" : pendingTotal ?? "集計中"}）</summary>
-            {pendingApplications && pendingApplications !== "error" && (
-              pendingApplications.total === 0 ? <p>承認待ちの申請はありません。</p> :
-              <ul>{pendingApplications.byEvent.map(({id, title, count}) => (
-                <li key={id}><button type="button" onClick={() => {
-                  selectManagedEvent(id);
-                  setApplicantStatusFilter("pending");
-                }}>{events.find(event => event.id === id)?.title ?? title} · {count}人</button></li>
-              ))}</ul>
-            )}
-          </details>
-          <details className="event-tool" onToggle={(e) => setAnswersQueueOpen(e.currentTarget.open)}>
-            <summary>追加アンケートの未回答を確認</summary>
-            <p>公開中のイベントを{workloadEvents.length}件集計しています。</p>
-            {workloadEvents.length === 0 && <p>確認できる公開中イベントはありません。</p>}
-            {workloadEvents.length > 0 && !relevantWorkload && <p>集計中…</p>}
-            {Boolean(relevantWorkload?.errors) && <p role="alert">一部の回答状況を取得できませんでした。</p>}
-            {relevantWorkload && relevantWorkload.errors === 0 &&
-              !relevantWorkload.polls.some((poll) => poll.answered < poll.total) &&
-              <p>表示範囲に未回答のアンケートはありません。</p>}
-            {relevantWorkload?.polls.filter(poll => poll.answered < poll.total).map(poll => (
-              <button key={`${poll.eventId}:${poll.id}`} type="button" onClick={() => {
-                selectManagedEvent(poll.eventId);
-                openOverviewPoll(poll.id);
-              }}>{poll.eventTitle} · {poll.title} · 未回答 {poll.total - poll.answered}人</button>
-            ))}
-            {(publishedWorkloadEvents.length > workloadLimit || hasMoreManagedEvents) &&
-              <button type="button" onClick={() => {
-                setWorkloadLimit(n => n + 10);
-                if (hasMoreManagedEvents) setEventQueryLimit(n => n + 50);
-              }}>他のイベントの未回答を確認</button>}
-          </details>
+          <section className="event-tool-stack" aria-labelledby="organizer-actions-title">
+            <h2 id="organizer-actions-title">対応待ち</h2>
+            <details className="event-tool">
+              <summary>参加承認待ちのイベント（{pendingTotal === "error" ? "取得失敗" : pendingTotal ?? "集計中"}）</summary>
+              {pendingApplications === "error" && <p role="alert">承認待ちを取得できませんでした。</p>}
+              {!pendingApplications && <p role="status">承認待ちを集計しています。</p>}
+              {pendingApplications && pendingApplications !== "error" && (
+                pendingApplications.total === 0 ? <p>承認待ちの申請はありません。</p> :
+                <ul>{pendingApplications.byEvent.map(({id, title, count}) => (
+                  <li key={id}><button type="button" onClick={() => {
+                    selectManagedEvent(id);
+                    setApplicantStatusFilter("pending");
+                  }}>{events.find(event => event.id === id)?.title ?? title} · {count}人</button></li>
+                ))}</ul>
+              )}
+            </details>
+            <details className="event-tool" onToggle={(e) => setAnswersQueueOpen(e.currentTarget.open)}>
+              <summary>追加アンケートの未回答を確認</summary>
+              <p>公開中のイベントを{workloadEvents.length}件集計しています。</p>
+              {workloadEvents.length === 0 && <p>確認できる公開中イベントはありません。</p>}
+              {workloadEvents.length > 0 && !relevantWorkload && <p>集計中…</p>}
+              {Boolean(relevantWorkload?.errors) && <p role="alert">一部の回答状況を取得できませんでした。</p>}
+              {relevantWorkload && relevantWorkload.errors === 0 &&
+                !relevantWorkload.polls.some((poll) => poll.answered < poll.total) &&
+                <p>表示範囲に未回答のアンケートはありません。</p>}
+              {relevantWorkload?.polls.filter(poll => poll.answered < poll.total).map(poll => (
+                <button key={`${poll.eventId}:${poll.id}`} type="button" onClick={() => {
+                  selectManagedEvent(poll.eventId);
+                  openOverviewPoll(poll.id);
+                }}>{poll.eventTitle} · {poll.title} · 未回答 {poll.total - poll.answered}人 · 締切 {
+                  new Date(poll.deadline).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})
+                }</button>
+              ))}
+              {(publishedWorkloadEvents.length > workloadLimit || hasMoreManagedEvents) &&
+                <button type="button" onClick={() => {
+                  setWorkloadLimit(n => n + 10);
+                  if (hasMoreManagedEvents) setEventQueryLimit(n => n + 50);
+                }}>他のイベントの未回答を確認</button>}
+            </details>
+            <OrganizerTaskQueue
+              events={publishedWorkloadEvents}
+              hasMoreEvents={hasMoreManagedEvents}
+              onMoreEvents={() => setEventQueryLimit(n => n + 50)}
+              refreshKey={taskRefresh}
+              onInquiry={(eventId, threadId) => setOpenedTaskInquiry({eventId, threadId})}
+              onCheckIn={eventId => {
+                selectManagedEvent(eventId);
+                setManagementSection("checkin");
+              }}
+            />
+            <details className="event-tool" onToggle={event => {
+              setInquiryOpen(event.currentTarget.open);
+              if (!event.currentTarget.open) setInquiryLimit(25);
+            }}>
+              <summary>個別問い合わせ（未読 {inquiryCount ?? "…"} 件）</summary>
+              {inquiryOpen && inquiryNotifications.map((item) => (
+                <div key={item.id} className="event-tool-row">
+                  <button type="button" onClick={() => setOpenedInquiry(item)}>
+                    {item.eventTitle ?? events.find((event) => event.id === item.targetId)?.title ?? item.title}
+                    {" · "}{item.createdAt?.toDate().toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})}
+                  </button>
+                  <button type="button" onClick={() => void markInquiryRead(item)}>既読にする</button>
+                </div>
+              ))}
+              {inquiryOpen && (inquiryCount ?? 0) > inquiryLimit &&
+                <button type="button" onClick={() => setInquiryLimit(n => n + 25)}>古い未読をさらに表示</button>}
+            </details>
+          </section>
           <details className="event-tool">
             <summary>はじめてのイベント運営</summary>
             {events.length === 0 ? <p>企画を作成するところから始めましょう。</p> :
@@ -952,23 +990,6 @@ export function OrganizationDashboard({
                 setManagementSection("checkin");
               }}>当日のQR受付と出欠管理</button></li>
             </ol>
-          </details>
-          <details className="event-tool" onToggle={event => {
-            setInquiryOpen(event.currentTarget.open);
-            if (!event.currentTarget.open) setInquiryLimit(25);
-          }}>
-            <summary>個別問い合わせ（未読 {inquiryCount ?? "…"} 件）</summary>
-            {inquiryOpen && inquiryNotifications.map((item) => (
-              <div key={item.id} className="event-tool-row">
-                <button type="button" onClick={() => setOpenedInquiry(item)}>
-                  {item.eventTitle ?? events.find((event) => event.id === item.targetId)?.title ?? item.title}
-                  {" · "}{item.createdAt?.toDate().toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"})}
-                </button>
-                <button type="button" onClick={() => void markInquiryRead(item)}>既読にする</button>
-              </div>
-            ))}
-            {inquiryOpen && (inquiryCount ?? 0) > inquiryLimit &&
-              <button type="button" onClick={() => setInquiryLimit(n => n + 25)}>古い未読をさらに表示</button>}
           </details>
           <StaffAssignments uid={appUser.uid} onEdit={editManagedEvent} onChat={eventId=>{
             selectOrganizationChatRoom("event_"+eventId);showOrganizationView("messages");
@@ -1880,6 +1901,14 @@ export function OrganizationDashboard({
           </div>
         </section>
       )}
+      {openedTaskInquiry && (
+        <EventContacts key={`task:${openedTaskInquiry.eventId}:${openedTaskInquiry.threadId}`}
+          eventId={openedTaskInquiry.eventId} initialThread={openedTaskInquiry.threadId}
+          manager start="inquiries" onClose={() => {
+            setOpenedTaskInquiry(undefined);
+            refreshTasks(value => value + 1);
+          }}/>
+      )}
       {openedInquiry?.targetId && (
         <EventContacts
           key={openedInquiry.id}
@@ -1894,7 +1923,7 @@ export function OrganizationDashboard({
               void markInquiryRead(openedInquiry);
             }
           }}
-          onClose={() => setOpenedInquiry(null)}
+          onClose={() => { setOpenedInquiry(null); refreshTasks(value => value + 1); }}
         />
       )}
       {bulkTarget&&<ConfirmDialog title="選択した申請を承認しますか？"
