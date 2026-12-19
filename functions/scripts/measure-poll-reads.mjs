@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { initializeApp } from "firebase-admin/app";
 import { Timestamp } from "firebase-admin/firestore";
+import { observeTransactions } from "./transaction-metrics.mjs";
 import { PollReadCache } from "../../src/lib/pollReadCache.ts";
 
 const project = "demo-aizu-connect-poll-reads";
@@ -59,30 +60,7 @@ for (const [index, eventId] of events.entries()) {
 await batch.commit();
 
 let sample;
-const runTransaction = db.runTransaction.bind(db);
-db.runTransaction = (work, options) => runTransaction(async tx => {
-  const counters = sample;
-  const get = tx.get.bind(tx);
-  const getAll = tx.getAll.bind(tx);
-  tx.get = async ref => {
-    const result = await get(ref);
-    if (counters) {
-      if (typeof result.size === "number") {
-        counters.documents += result.size;
-        counters.emptyQueries += Number(result.empty);
-      } else {
-        counters.documents++;
-      }
-    }
-    return result;
-  };
-  tx.getAll = async (...args) => {
-    const selected = await getAll(...args);
-    if (counters) counters.documents += selected.length;
-    return selected;
-  };
-  return work(tx);
-}, options);
+observeTransactions(db, () => sample);
 
 const call = (uid, data) => {
   if (sample) sample.calls++;
