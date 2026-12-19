@@ -366,9 +366,8 @@ async function confirmApplication(
     await optional.click();
   }
   await page.getByLabel("主催者へのメッセージ（任意）").fill(message);
-  const next=page.getByRole("button", { name: "次へ" });
-  if(await next.isVisible()){
-    await next.click();
+  const next = page.getByRole("button", { name: "次へ", exact: true });
+  for (let step = 0; step < 2 && await next.isVisible(); step++) {
     await next.click();
   }
   await page
@@ -391,6 +390,110 @@ test.describe("emulator-backed role flows", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog",{name:"E2E ページングイベント 30"})).toBeHidden();
   });
+  test("#232 measures first applications and returning through the invitation link", async ({page}, testInfo) => {
+    testInfo.setTimeout(120_000);
+    const baseline = process.env.AIZU_RECRUITMENT_BASELINE === "true";
+    const suffix = projectSuffix(testInfo.project.name);
+    const studentId = "student-e2e-" + suffix;
+    const {fields: base} = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
+    const commerce = Object.fromEntries(Object.entries({
+      commercialSellerName:"E2E主催",commercialSellerAddress:"会津若松市",
+      commercialSellerPhone:"0242000000",commercialResponsiblePerson:"担当者",
+      paymentMethod:"当日現金",paymentTiming:"受付時",additionalFees:"なし",
+    }).map(([key,value])=>[key,{stringValue:value}]));
+    const metrics = [];
+    for (const variant of ["free","paid","question","waitlist"] as const) {
+      const id = `join-journey-${variant}-${suffix}-${testInfo.retry}`;
+      const title = "募集導線 " + id;
+      const start = Date.now()+86_400_000;
+      const paid = variant === "paid";
+      const waitlist = variant === "waitlist";
+      const questions = variant === "question" ? [{
+        mapValue:{fields:{id:{stringValue:"test-question"},label:{stringValue:"参加理由"},
+          type:{stringValue:"text"},required:{booleanValue:true},
+        }},
+      }] : [];
+      await writeFirestoreDocument(`events/${id}`,{
+        ...base,...(paid ? commerce : {}),
+        title:{stringValue:title},feeType:{stringValue:paid ? "有料" : "無料"},
+        feeAmount:{integerValue:paid ? "500" : "0"},
+        startAt:{timestampValue:new Date(start).toISOString()},
+        endAt:{timestampValue:new Date(start+3600000).toISOString()},
+        applicantCount:{integerValue:waitlist ? "1" : "0"},
+        capacity:{integerValue:waitlist ? "1" : "8"},
+        applicationQuestions:{arrayValue:{values:questions}},
+      } as Parameters<typeof writeFirestoreDocument>[1]);
+      if (waitlist) {
+        await writeFirestoreDocument(`eventApplications/${id}_existing-${suffix}`,{
+          eventId:{stringValue:id},studentId:{stringValue:"existing-"+suffix},
+          status:{stringValue:"confirmed"},organizationId:{stringValue:"org-e2e-"+suffix},
+        });
+      }
+      const join = `/?join=${id}`;
+      let operations = 0;
+      const startMs = Date.now();
+      if (variant === "free") {
+        await login(page,studentEmail(testInfo.project.name),password,join);
+        operations += 4;
+      } else await page.goto(join);
+      const details = page.getByRole("dialog",{name:title});
+      const apply = details.getByRole("button",{name:waitlist ? "キャンセル待ちに登録する" : "このイベントに参加する"});
+      await expect(apply).toBeVisible();
+      await apply.click();
+      operations++;
+      const application = page.getByRole("dialog",{name:waitlist ? "キャンセル待ちに登録" : "参加申請"});
+      const next = application.getByRole("button",{name:"次へ",exact:true});
+      if (paid) await expect(application.getByText(/参加費 500/)).toBeVisible();
+      if (await next.isVisible()) {
+        await next.click();
+        operations++;
+      }
+      if (variant === "question") {
+        await application.getByRole("textbox",{name:"参加理由"}).fill("追加設問の回答");
+        operations++;
+      }
+      if (await next.isVisible()) {
+        await next.click();
+        operations++;
+      }
+      await application.getByRole("checkbox",{name:/イベント運営のため提供することに同意します/}).check();
+      operations++;
+      await application.getByRole("button",{name:waitlist ? "キャンセル待ちに登録" : "参加申請を送信",exact:true}).click();
+      operations++;
+      await expect(application).toBeHidden();
+      const activity = page.getByRole("navigation",{name:"メインナビゲーション"}).getByRole("button",{name:"活動",exact:true});
+      if (baseline && !waitlist) {
+        await activity.click();
+        operations++;
+      }
+      const row = page.locator(".application-item").filter({hasText:title});
+      await expect(row.getByText(waitlist ? "キャンセル待ち" : "主催者確認中",{exact:true})).toBeVisible();
+      const firstMs = Date.now()-startMs;
+      // Model organizer approval outside the timed student path.
+      if (!waitlist) await writeFirestoreDocument(`eventApplications/${id}_${studentId}`,{
+        status:{stringValue:"confirmed"},
+      },["status"]);
+      let returningOperations = 0;
+      const checkedAgain = Date.now();
+      await page.goto(join);
+      if (baseline) {
+        await expect(details).toBeVisible();
+        await details.getByRole("button",{name:"閉じる",exact:true}).click();
+        await activity.click();
+        returningOperations += 2;
+      }
+      await expect(row.getByText(waitlist ? "キャンセル待ち" : "参加確定",{exact:true})).toBeVisible();
+      if (!baseline) {
+        expect(operations).toBe({ free: 7, paid: 4, question: 6, waitlist: 3 }[variant]);
+        expect(returningOperations).toBe(0);
+        await expect(details).toBeHidden();
+      }
+      metrics.push({variant,operations,firstMs,returningOperations,returningMs:Date.now()-checkedAgain});
+    }
+    console.log("RECRUITMENT_METRICS " + JSON.stringify(metrics));
+    await testInfo.attach("recruitment-metrics",{body:JSON.stringify(metrics,null,2),contentType:"application/json"});
+  });
+
   test("#231 compares same-name sessions and restores the event list after returning", async ({page}, testInfo) => {
     const suffix = projectSuffix(testInfo.project.name);
     const {fields} = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
@@ -1121,30 +1224,47 @@ test.describe("emulator-backed role flows", () => {
     page,
   }, testInfo) => {
     const suffix = projectSuffix(testInfo.project.name);
-    await login(page, studentEmail(testInfo.project.name), password,
-      `/?join=event-e2e-open-${suffix}`);
-    await page.getByRole("button", { name: "主催者だけに問い合わせる" }).click();
-    const dialog = page.getByRole("dialog", { name: "イベントの連絡" });
-    const input = dialog.getByRole("textbox", { name: "問い合わせ内容" });
-    const send = dialog.getByRole("button", { name: "送信", exact: true });
-    await page.route("**/eventContact", async (route) => {
-      if (route.request().postDataJSON()?.data?.action === "inquirySend") {
-        await route.fetch();
-        await route.abort("failed");
-      } else {
-        await route.continue();
-      }
-    });
-    await input.fill("元の問い合わせ");
-    await send.click();
-    await expect(dialog.getByRole("alert")).toBeVisible();
-    await expect(input).toHaveValue("元の問い合わせ");
-    await page.unroute("**/eventContact");
-    await input.fill("訂正後の問い合わせ");
-    await send.click();
-    await expect(dialog.getByText("送信しました。", { exact: true })).toBeVisible();
-    await expect(dialog.getByText("元の問い合わせ", { exact: true })).toBeVisible();
-    await expect(dialog.getByText("訂正後の問い合わせ", { exact: true })).toBeVisible();
+    // An application from another flow sends join links to the activity list.
+    const id = `event-inquiry-${suffix}-${testInfo.retry}`;
+    const {fields} = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
+    await writeFirestoreDocument(`events/${id}`, {
+      ...fields,
+      title: {stringValue: `E2E 問い合わせ ${suffix}`},
+      applicantCount: {integerValue: "0"},
+    } as Parameters<typeof writeFirestoreDocument>[1]);
+    try {
+      await page.route("**/eventContact", async (route) => {
+        if (route.request().postDataJSON()?.data?.action === "inquirySend") {
+          const response = await route.fetch();
+          expect(response.ok()).toBe(true);
+          await route.fulfill({
+            response, status: 503,
+            json: {error:{status:"UNAVAILABLE",message:"Response lost"}},
+          });
+        } else {
+          await route.continue();
+        }
+      });
+      await login(page, studentEmail(testInfo.project.name), password, `/?join=${id}`);
+      await page.getByRole("button", { name: "主催者だけに問い合わせる" }).click();
+      const dialog = page.getByRole("dialog", { name: "イベントの連絡" });
+      const input = dialog.getByRole("textbox", { name: "問い合わせ内容" });
+      const send = dialog.getByRole("button", { name: "送信", exact: true });
+      await expect(send).toBeEnabled();
+      await input.fill("元の問い合わせ");
+      await expect(input).toHaveValue("元の問い合わせ");
+      await send.click();
+      await expect(dialog.getByRole("alert")).toBeVisible();
+      await expect(input).toHaveValue("元の問い合わせ");
+      await page.unroute("**/eventContact");
+      await input.fill("訂正後の問い合わせ");
+      await send.click();
+      await expect(dialog.getByText("送信しました。", { exact: true })).toBeVisible();
+      await expect(dialog.getByText("元の問い合わせ", { exact: true })).toBeVisible();
+      await expect(dialog.getByText("訂正後の問い合わせ", { exact: true })).toBeVisible();
+    } finally {
+      await deleteFirestoreDocument(`events/${id}`);
+    }
   });
 
   test("#103 organization opens a specific unread inquiry and preserves other notifications", async ({
