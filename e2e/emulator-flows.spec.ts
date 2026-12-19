@@ -153,11 +153,11 @@ function normalizeBrowserDownloadFilename(value: string) {
 }
 
 async function login(
-  page: Page, email: string, userPassword = password, path = "/",
+  page: Page, email: string, userPassword = password, path: string | null = "/",
   verifyFirstSignIn = false,
 ) {
-  await page.goto(path);
-  await page.getByRole("button", { name: "ログイン" }).click();
+  if (path !== null) await page.goto(path);
+  await page.getByRole("button", { name: "ログイン", exact: true }).click();
   const loginHeading = page.getByRole("heading", { name: "ログイン" });
   const enterCredentials = async () => {
     await page.getByLabel("メールアドレス").fill(email);
@@ -492,6 +492,55 @@ test.describe("emulator-backed role flows", () => {
     }
     console.log("RECRUITMENT_METRICS " + JSON.stringify(metrics));
     await testInfo.attach("recruitment-metrics",{body:JSON.stringify(metrics,null,2),contentType:"application/json"});
+  });
+
+  test("#236 keeps application and notification destinations scoped to the signed-in student", async ({page}, testInfo) => {
+    testInfo.setTimeout(60_000);
+    const suffix = projectSuffix(testInfo.project.name);
+    const studentId = `student-e2e-${suffix}`;
+    const eventId = `session-journey-${suffix}-${testInfo.retry}`;
+    const appId = `${eventId}_${studentId}`;
+    const noticeId = `session-notice-${suffix}-${testInfo.retry}`;
+    const title = "アカウント切替の開催変更";
+    const changed = "集合場所が変更されました";
+    const startAt = {timestampValue: new Date(Date.now() + 86_400_000).toISOString()};
+    await writeFirestoreDocument(`eventApplications/${appId}`, {
+      studentId: {stringValue: studentId}, eventId: {stringValue: eventId},
+      eventTitle: {stringValue: title}, organizationName: {stringValue: "E2E"},
+      eventStartAt: startAt, createdAt: {timestampValue: new Date().toISOString()},
+      status: {stringValue: "confirmed"}, latestChangeImportant: {booleanValue: true},
+      latestChangeSummary: {arrayValue: {values: [{stringValue: changed}]}},
+    });
+    await writeFirestoreDocument(`notifications/${noticeId}`, {
+      recipientId: {stringValue: studentId}, targetId: {stringValue: appId},
+      targetType: {stringValue: "application"}, title: {stringValue: title},
+      body: {stringValue: changed}, isRead: {booleanValue: false},
+      createdAt: {timestampValue: new Date().toISOString()},
+    });
+    await login(page, studentEmail(testInfo.project.name), password, `/?push=${noticeId}`);
+    const row = page.locator(".application-item").filter({hasText: title});
+    await expect(row.getByText(changed)).toBeVisible();
+    expect(new URL(page.url()).searchParams.has("push")).toBe(false);
+
+    const nav = page.getByRole("navigation", {name: "メインナビゲーション"});
+    const open = (name: string) => nav.getByRole("button", {name, exact: true}).click();
+    const logout = async () => {
+      await nav.getByRole("button", {name: /^プロフィール/}).click();
+      await page.getByRole("button", {name: "ログアウト", exact: true}).click();
+    };
+    await logout();
+    await login(page, `student-late-${suffix}@u-aizu.ac.jp`, password, null);
+    await expect(page.getByRole("button", {name: title + " · 開催変更に回答"})).toHaveCount(0);
+    await open("活動");
+    await expect(row).toHaveCount(0);
+
+    await logout();
+    await login(page, studentEmail(testInfo.project.name), password, null);
+    await page.reload();
+    const changedTask = page.getByRole("button", {name: title + " · 開催変更に回答"});
+    await expect(changedTask).toBeVisible();
+    await changedTask.click();
+    await expect(row.getByText(changed)).toBeVisible();
   });
 
   test("#231 compares same-name sessions and restores the event list after returning", async ({page}, testInfo) => {

@@ -1,20 +1,16 @@
 import {
-  onAuthStateChanged,
   type MultiFactorResolver,
-  type User,
 } from "firebase/auth";
 import {
   addDoc,
   collection,
   deleteDoc,
   doc,
-  getDoc,
   getDocFromServer,
   getCountFromServer,
   query,
   where,
   runTransaction,
-  onSnapshot,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -54,14 +50,16 @@ import {
 } from "./components/ui/AppPrimitives";
 import { tabLabels } from "./config/events";
 import { PRIVACY_VERSION, TERMS_VERSION } from "./content/legalMetadata";
+import { useAccountSession } from "./hooks/useAccountSession";
 import { useAccountDeletion } from "./hooks/useAccountDeletion";
 import { useAuthForm } from "./hooks/useAuthForm";
 import { useEventSearch } from "./hooks/useEventSearch";
 import { useNoticeState } from "./hooks/useNoticeState";
 import { useRoomDrafts } from "./hooks/useRoomDrafts";
 import { useRoomConversation } from "./hooks/useRoomConversation";
+import { useStudentApplications } from "./hooks/useStudentApplications";
 import { useStudentNavigation } from "./hooks/useStudentNavigation";
-import { useEntry } from "./hooks/useEntry";
+import { useStudentEntry } from "./hooks/useStudentEntry";
 import { clearEntry } from "./lib/entryLinks";
 import { EventContacts } from "./screens/shared/EventContacts";
 import { PollSaved } from "./screens/shared/PollSaved";
@@ -78,9 +76,7 @@ import {
 } from "./lib/eventUtils";
 import {
   auth,
-  authPersistenceReady,
   db,
-  ensureAppCheck,
   functions,
 } from "./lib/firebase";
 import { uploadImage } from "./lib/storage";
@@ -104,7 +100,6 @@ import {
   markAllStudentNotificationsRead,
   SAVED_EVENT_PAGE_SIZE,
   SAVED_SEARCH_PAGE_SIZE,
-  subscribeStudentApplications,
 } from "./repositories/studentRepository";
 import {
   AccountRejectedScreen,
@@ -122,14 +117,11 @@ import { ApplicationFlow } from "./screens/student/ApplicationFlow";
 import { HomeTab, SearchTab, type StudentPollTask } from "./screens/student/DiscoverTabs";
 import {
   logout,
-  refreshAuthToken,
-  reloadAuthUser,
 } from "./services/authService";
 import { hasTotpEnrollment } from "./services/mfaService";
 import type {
   ActivityRecord,
   AizuEvent,
-  AppUser,
   ChatMessage,
   ChatPreference,
   ChatRoom,
@@ -183,8 +175,13 @@ const DeferredContentLoading = () => (
 );
 
 function App() {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [appUser, setAppUser] = useState<AppUser | null>(null);
+  const dashboardSession = useRef(0);
+  const [message, messageTone, setMessage] = useNoticeState();
+  const {
+    firebaseUser, appUser, setAppUser, isAuthLoading, isEmailVerified,
+    isAutoActivatingStudent, refreshVerification, resetVerification,
+  } = useAccountSession(setMessage, resetAccountState);
+
   const [mfaResolver, setMfaResolver] = useState<MultiFactorResolver | null>(
     null,
   );
@@ -196,9 +193,6 @@ function App() {
     useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMoreEvents, setHasMoreEvents] = useState(false);
   const [isLoadingMoreEvents, setIsLoadingMoreEvents] = useState(false);
-  const [applications, setApplications] = useState<EventApplication[]>([]);
-  const [applicationQueryLimit, setApplicationQueryLimit] = useState(50);
-  const [hasMoreApplications, setHasMoreApplications] = useState(false);
   const [chatRooms, setChatRooms] = useState<ChatRoom[]>([]);
   const [chatRoomQueryLimit, setChatRoomQueryLimit] = useState(50);
   const [hasMoreChatRooms, setHasMoreChatRooms] = useState(false);
@@ -214,11 +208,7 @@ function App() {
     SAVED_EVENT_PAGE_SIZE,
   );
   const [hasMoreSavedEvents, setHasMoreSavedEvents] = useState(false);
-  const [isAuthLoading, setIsAuthLoading] = useState(true);
-  const [isEmailVerified, setIsEmailVerified] = useState(false);
-  const [isAutoActivatingStudent, setIsAutoActivatingStudent] = useState(false);
   const [isActionLoading, setIsActionLoading] = useState(false);
-  const [message, messageTone, setMessage] = useNoticeState();
   const {
     authMode,
     setAuthMode,
@@ -313,8 +303,6 @@ function App() {
     userId: appUser?.uid,
     setNotice: setMessage,
   });
-  const authenticatedUidRef = useRef<string | null>(null);
-  const verificationRefreshUidRef = useRef<string | null>(null);
   const notificationButtonRef = useRef<HTMLButtonElement>(null);
   const previousSearchSortRef = useRef<SearchSort>("開催が近い順");
   const searchSortRequestRef = useRef(0);
@@ -457,227 +445,6 @@ function App() {
     (total, count) => total + count,
     0,
   );
-  useEffect(() => {
-    let disposed = false;
-    let unsubscribeProfile: (() => void) | null = null;
-    let unsubscribeAuth: () => void = () => {};
-    let missingProfileTimer: ReturnType<typeof setTimeout> | null = null;
-    const clearMissingProfileTimer = () => {
-      if (missingProfileTimer !== null) {
-        clearTimeout(missingProfileTimer);
-        missingProfileTimer = null;
-      }
-    };
-    void authPersistenceReady
-      .then(() => {
-        if (disposed) return;
-        unsubscribeAuth = onAuthStateChanged(auth, (user) => {
-          clearMissingProfileTimer();
-          unsubscribeProfile?.();
-          unsubscribeProfile = null;
-          if (authenticatedUidRef.current !== (user?.uid ?? null)) {
-            if (authenticatedUidRef.current) clearEntry();
-            authenticatedUidRef.current = user?.uid ?? null;
-            verificationRefreshUidRef.current = null;
-            setIsAutoActivatingStudent(false);
-            setActiveTab("home");
-            setSelectedEventId(null);
-            setActiveRoomId(null);
-            resetSearch();
-            setIsNotificationOpen(false);
-            setIsCreatorDashboardOpen(false);
-            setApplicationEvent(null);
-            setEditingApplication(undefined);
-            setApplicationToCancel(null);
-            setReportTarget(null);
-            setEvents([]);
-            setEventPageCursor(null);
-            setHasMoreEvents(false);
-            setIsLoadingMoreEvents(false);
-            setApplications([]);
-            setApplicationQueryLimit(50);
-            setHasMoreApplications(false);
-            setChatRooms([]);
-            setChatPreferences([]);
-            setNotifications([]);
-            setUnreadNotificationTotal(0);
-            setNotificationQueryLimit(30);
-            setHasMoreNotifications(false);
-            setActivities([]);
-            setActivityQueryLimit(50);
-            setHasMoreActivities(false);
-            setSavedEventIds([]);
-            resetSavedSearches();
-          }
-          setFirebaseUser(user);
-          setIsEmailVerified(Boolean(user?.emailVerified));
-          setAppUser(null);
-          if (!user) {
-            setIsAuthLoading(false);
-            return;
-          }
-          void ensureAppCheck()
-            .then(() => {
-              if (disposed || auth.currentUser?.uid !== user.uid) return;
-              unsubscribeProfile = onSnapshot(
-                doc(db, "users", user.uid),
-                (snapshot) => {
-                  if (snapshot.exists()) {
-                    clearMissingProfileTimer();
-                    const nextUser = snapshot.data() as AppUser;
-                    setAppUser(nextUser);
-                  } else {
-                    // Registration creates the Auth user before its profile
-                    // document. Do not sign the user out while that batch is
-                    // still in flight; the snapshot listener will receive the
-                    // document as soon as the registration commit completes.
-                    setMessage(
-                      "アカウント情報を準備しています。しばらくお待ちください。",
-                      "info",
-                    );
-                    missingProfileTimer ??= setTimeout(() => {
-                      missingProfileTimer = null;
-                      if (disposed || auth.currentUser?.uid !== user.uid)
-                        return;
-                      void logout()
-                        .then(() => {
-                          setMessage(
-                            "アカウント情報が見つかりませんでした。削除済みのアカウント、または登録が完了していない可能性があります。管理者へお問い合わせください。",
-                            "error",
-                          );
-                        })
-                        .catch((error: unknown) => {
-                          setMessage(
-                            `無効なログイン状態を解除できませんでした。ブラウザを再読み込みしてください。${getFirebaseErrorMessage(error)}`,
-                            "error",
-                          );
-                        });
-                    }, 8_000);
-                  }
-                  setIsAuthLoading(false);
-                },
-                (error) => {
-                  clearMissingProfileTimer();
-                  setMessage(
-                    `アカウント情報を読み込めませんでした。通信状態を確認して、もう一度お試しください。${getFirebaseErrorMessage(error)}`,
-                    "error",
-                  );
-                  setIsAuthLoading(false);
-                },
-              );
-            })
-            .catch((error: unknown) => {
-              if (disposed || auth.currentUser?.uid !== user.uid) return;
-              setMessage(
-                `安全性の確認に失敗しました。通信環境を確認して、もう一度お試しください。${getFirebaseErrorMessage(error)}`,
-                "error",
-              );
-              setIsAuthLoading(false);
-              void logout();
-            });
-        });
-      })
-      .catch((error: unknown) => {
-        setMessage(
-          `ログイン状態を保存できませんでした。${getFirebaseErrorMessage(error)}`,
-          "error",
-        );
-        setIsAuthLoading(false);
-      });
-    return () => {
-      disposed = true;
-      clearMissingProfileTimer();
-      unsubscribeProfile?.();
-      unsubscribeAuth();
-    };
-  }, [
-    setActiveTab,
-    setMessage,
-    setSelectedEventId,
-    resetSearch,
-    resetSavedSearches,
-  ]);
-
-  useEffect(() => {
-    if (
-      !firebaseUser ||
-      !appUser ||
-      isEmailVerified ||
-      verificationRefreshUidRef.current === firebaseUser.uid ||
-      appUser.role !== "student" ||
-      appUser.status !== "pending_approval"
-    ) {
-      return;
-    }
-
-    verificationRefreshUidRef.current = firebaseUser.uid;
-    void reloadAuthUser(firebaseUser)
-      .then(async () => {
-        if (firebaseUser.emailVerified) {
-          await refreshAuthToken(firebaseUser);
-        }
-        setIsEmailVerified(firebaseUser.emailVerified);
-      })
-      .catch(() => {
-        verificationRefreshUidRef.current = null;
-      });
-  }, [appUser, firebaseUser, isEmailVerified, setMessage]);
-
-  useEffect(() => {
-    if (
-      !firebaseUser ||
-      !appUser ||
-      !shouldAutoActivateVerifiedStudent({
-        role: appUser.role,
-        status: appUser.status,
-        emailVerified: isEmailVerified,
-        email: appUser.email ?? "",
-      })
-    ) {
-      return;
-    }
-
-    let disposed = false;
-    setIsAutoActivatingStudent(true);
-    void (async () => {
-      try {
-        await refreshAuthToken(firebaseUser);
-        const profileRef = doc(db, "studentProfiles", firebaseUser.uid);
-        const profileSnapshot = await getDoc(profileRef);
-        const batch = writeBatch(db);
-        batch.update(doc(db, "users", firebaseUser.uid), {
-          status: "active",
-          updatedAt: serverTimestamp(),
-        });
-        if (profileSnapshot.exists()) {
-          batch.update(profileRef, {
-            status: "active",
-            updatedAt: serverTimestamp(),
-          });
-        }
-        await batch.commit();
-        if (!disposed) {
-          setMessage("");
-        }
-      } catch (error) {
-        if (!disposed) {
-          setMessage(
-            `アカウントの有効化を完了できませんでした。${getFirebaseErrorMessage(error)}`,
-            "error",
-          );
-          setIsEmailVerified(false);
-          verificationRefreshUidRef.current = null;
-        }
-      } finally {
-        setIsAutoActivatingStudent(false);
-      }
-    })();
-
-    return () => {
-      disposed = true;
-    };
-  }, [appUser, firebaseUser, isEmailVerified, setMessage]);
-
   const [chatReturn, setChatReturn] = useState<{eventId: string; from: "home" | "search"; roomId: string} | null>(null);
   const openEventChat = (eventId: string) => {
     const room = chatRooms.find((item) => item.eventId === eventId && item.roomType === "event");
@@ -701,9 +468,28 @@ function App() {
       : null;
   const [notificationDraft, setNotificationDraft] = useState(false);
   useEffect(() => setNotificationDraft(false), [activeStudentUid]);
-  const [contactNotice,setContactNotice]=useState<{eventId:string;notificationId?:string;noticeId?:string;messageId?:string;inquiry?:boolean}|null>(null);
-  const [pollNotice,setPollNotice]=useState<{eventId:string;notificationId?:string;noticeId?:string}|null>(null);
-  const [consumedEntry, setConsumedEntry] = useState("");
+  const { applications, hasMoreApplications, loadMoreApplications } =
+    useStudentApplications(activeStudentUid, setMessage);
+  const [readyStudentDataUid, setReadyStudentDataUid] = useState<string | null>(null);
+  const {
+    arrival, entryFailed, retryEntry, dismissEntry, consumedEntry, consumeArrival, contactNotice, pollNotice,
+    closeContact, closePoll, openPoll, openContactNotification, clearStudentDestinations,
+  } = useStudentEntry(activeStudentUid,
+    readyStudentDataUid === activeStudentUid && appUser?.termsVersion===TERMS_VERSION &&
+    appUser.privacyVersion===PRIVACY_VERSION && appUser.eligibilityConfirmedAt
+      ? activeStudentUid : null,
+    {
+      setTab: setActiveTab,
+      notice: setMessage,
+      openEvent: event=>{
+        if (activeStudentUid) setRecruitmentEntry({uid: activeStudentUid, eventId: event.id});
+        setEvents(current=>[...current.filter(item=>item.id!==event.id),event]);
+        setActiveTab("search");
+        setSelectedEventId(event.id);
+      }
+    }
+  );
+
   const [recruitmentEntry, setRecruitmentEntry] =
     useState<{uid: string; eventId: string}>();
   const [focusSubmitted, setFocusSubmitted] = useState<{uid: string; eventId: string}>();
@@ -805,34 +591,6 @@ function App() {
       markingRead.current.delete(id);
     }
   };
-  const openContactNotification=(item:NotificationItem, notificationId?:string)=>{
-    if(item.targetId&&item.targetType==="event_poll"){
-      setPollNotice({notificationId,eventId:item.targetId,noticeId:item.noticeId});
-      return true;
-    }
-    if(!item.targetId||!["event_notice","event_inquiry"].includes(item.targetType??""))return false;
-    setContactNotice({notificationId,eventId:item.targetId,noticeId:item.noticeId,messageId:item.inquiryMessageId,inquiry:item.targetType==="event_inquiry"});
-    return true;
-  };
-
-  const [readyStudentDataUid, setReadyStudentDataUid] = useState<string | null>(null);
-  const {arrival, failed:entryFailed, retry:retryEntry, dismiss:dismissEntry} = useEntry(
-    readyStudentDataUid === activeStudentUid && appUser?.termsVersion===TERMS_VERSION &&
-    appUser.privacyVersion===PRIVACY_VERSION && appUser.eligibilityConfirmedAt
-      ? activeStudentUid : null,
-    {
-      setTab: setActiveTab,
-      notice: setMessage,
-      openNotice: item=>openContactNotification(item, item.id),
-      openEvent: event=>{
-        if (activeStudentUid) setRecruitmentEntry({uid: activeStudentUid, eventId: event.id});
-        setEvents(current=>[...current.filter(item=>item.id!==event.id),event]);
-        setActiveTab("search");
-        setSelectedEventId(event.id);
-      }
-    }
-  );
-
   const loadProductData = useCallback(
     async (uid: string, cancelled: () => boolean) => {
       const data = await loadStudentDashboardData(uid);
@@ -860,7 +618,10 @@ function App() {
       setSavedSearches(data.savedSearches);
       setHasMoreSavedSearches(data.hasMoreSavedSearches);
     },
-    [setSavedSearch, setSavedSearches, setSelectedEventId],
+    [
+      setNotificationPreferences, setNotifications, setSavedEventIds, setSavedEvents,
+      setSavedSearch, setSavedSearches, setSelectedEventId, setUnreadNotificationTotal,
+    ],
   );
 
   useEffect(() => {
@@ -874,7 +635,6 @@ function App() {
       setSavedSearches([]);
       setSavedSearchQueryLimit(SAVED_SEARCH_PAGE_SIZE);
       setHasMoreSavedSearches(false);
-      setApplications([]);
       setChatRooms([]);
       setChatRoomQueryLimit(50);
       setHasMoreChatRooms(false);
@@ -912,32 +672,27 @@ function App() {
       setChatPreferences([]);
       return;
     }
+    let current = true;
     void loadChatPreferencesForRooms(
       activeStudentUid,
       chatRoomIdsKey.split("\n"),
     )
-      .then(setChatPreferences)
-      .catch((error: unknown) =>
-        setMessage(getFirebaseErrorMessage(error), "error"),
-      );
+      .then(preferences => {
+        if (current) setChatPreferences(preferences);
+      })
+      .catch((error: unknown) => {
+        if (current) setMessage(getFirebaseErrorMessage(error), "error");
+      });
+    return () => { current = false; };
   }, [activeStudentUid, chatRoomIdsKey, setMessage]);
-
-  useEffect(() => {
-    if (!activeStudentUid) return;
-    return subscribeStudentApplications(
-      activeStudentUid,
-      setApplications,
-      (error) => setMessage(getFirebaseErrorMessage(error), "error"),
-      applicationQueryLimit,
-      setHasMoreApplications,
-    );
-  }, [activeStudentUid, applicationQueryLimit, setMessage]);
 
   const loadMoreEvents = useCallback(async () => {
     if (!eventPageCursor || !hasMoreEvents || isLoadingMoreEvents) return;
+    const session = dashboardSession.current;
     setIsLoadingMoreEvents(true);
     try {
       const page = await fetchPublishedEventPage(eventPageCursor, searchSort);
+      if (dashboardSession.current !== session) return;
       setEvents((current) => {
         const knownIds = new Set(current.map((event) => event.id));
         return [
@@ -948,12 +703,13 @@ function App() {
       setEventPageCursor(page.cursor);
       setHasMoreEvents(page.hasMore);
     } catch (error) {
+      if (dashboardSession.current !== session) return;
       setMessage(
         `イベントを追加で読み込めませんでした。${getFirebaseErrorMessage(error)}`,
         "error",
       );
     } finally {
-      setIsLoadingMoreEvents(false);
+      if (dashboardSession.current === session) setIsLoadingMoreEvents(false);
     }
   }, [
     eventPageCursor,
@@ -1050,7 +806,9 @@ function App() {
   const loadMoreNotifications = async () => {
     if (!appUser || !hasMoreNotifications) return;
     const nextLimit = notificationQueryLimit + 30;
+    const session = dashboardSession.current;
     const page = await loadStudentNotifications(appUser.uid, nextLimit);
+    if (dashboardSession.current !== session) return;
     setNotificationQueryLimit(nextLimit);
     setNotifications(page.items);
     setHasMoreNotifications(page.hasMore);
@@ -1059,7 +817,9 @@ function App() {
   const loadMoreActivities = async () => {
     if (!appUser || !hasMoreActivities) return;
     const nextLimit = activityQueryLimit + 50;
+    const session = dashboardSession.current;
     const page = await loadStudentActivities(appUser.uid, nextLimit);
+    if (dashboardSession.current !== session) return;
     setActivityQueryLimit(nextLimit);
     setActivities(page.items);
     setHasMoreActivities(page.hasMore);
@@ -1068,7 +828,9 @@ function App() {
   const loadMoreSavedEvents = async () => {
     if (!appUser || !hasMoreSavedEvents) return;
     const nextLimit = savedEventQueryLimit + SAVED_EVENT_PAGE_SIZE;
+    const session = dashboardSession.current;
     const page = await loadStudentSavedEvents(appUser.uid, nextLimit);
+    if (dashboardSession.current !== session) return;
     setSavedEventQueryLimit(nextLimit);
     setSavedEventIds(page.ids);
     setSavedEvents(page.events);
@@ -1078,7 +840,9 @@ function App() {
   const loadMoreSavedSearches = async () => {
     if (!appUser || !hasMoreSavedSearches) return;
     const nextLimit = savedSearchQueryLimit + SAVED_SEARCH_PAGE_SIZE;
+    const session = dashboardSession.current;
     const page = await loadStudentSavedSearches(appUser.uid, nextLimit);
+    if (dashboardSession.current !== session) return;
     setSavedSearchQueryLimit(nextLimit);
     setSavedSearches(page.items);
     setSavedSearch((current) => current ?? page.items[0] ?? null);
@@ -1135,7 +899,7 @@ function App() {
       targetId: chatMessage.id,
       title: `${chatMessage.senderName}さんのメッセージ`,
     });
-  }, []);
+  }, [setReportTarget]);
   const loadMoreChatRooms = useCallback(
     () => setChatRoomQueryLimit((current) => current + 50),
     [],
@@ -1175,7 +939,10 @@ function App() {
         setMessage(getFirebaseErrorMessage(error), "error"),
       );
     },
-    [activeRoomId, notifications, resetMessageWindow, setMessage],
+    [
+      activeRoomId, notifications, resetMessageWindow, setActiveRoomId,
+      setMessage, setNotifications, setUnreadNotificationTotal,
+    ],
   );
 
   const toggleChatMute = async (roomId: string) => {
@@ -1282,10 +1049,47 @@ function App() {
     }
   };
 
+  function resetAccountState() {
+    dashboardSession.current++;
+    searchSortRequestRef.current++;
+    previousSearchSortRef.current = "開催が近い順";
+    progressiveSearchRef.current = { key: "", loadedPages: 0 };
+    setActiveTab("home");
+    setSelectedEventId(null);
+    setActiveRoomId(null);
+    resetSearch();
+    setIsNotificationOpen(false);
+    setIsCreatorDashboardOpen(false);
+    setApplicationEvent(null);
+    setEditingApplication(undefined);
+    setApplicationToCancel(null);
+    setReportTarget(null);
+    setEvents([]);
+    setEventPageCursor(null);
+    setHasMoreEvents(false);
+    setIsLoadingMoreEvents(false);
+    setChatRooms([]);
+    setChatPreferences([]);
+    setNotifications([]);
+    setUnreadNotificationTotal(0);
+    setNotificationQueryLimit(30);
+    setHasMoreNotifications(false);
+    setActivities([]);
+    setActivityQueryLimit(50);
+    setHasMoreActivities(false);
+    setSavedEventIds([]);
+    resetSavedSearches();
+    clearStudentDestinations();
+    setRecruitmentEntry(undefined);
+    setFocusSubmitted(undefined);
+    setFocusedApplication(null);
+    setChatReturn(null);
+    setOpenNotificationSettings(false);
+  }
+
   const handleLogout = async () => {
     clearEntry();
-    setContactNotice(null);
-    setPollNotice(null);
+    clearStudentDestinations();
     setEmail("");
     setPassword("");
     setShowPassword(false);
@@ -1308,8 +1112,7 @@ function App() {
     setAuthMode("login");
     setActiveTab("home");
     resetSearch();
-    setIsEmailVerified(false);
-    verificationRefreshUidRef.current = null;
+    resetVerification();
     await detachWebPush().catch(()=>undefined);
     await logout();
   };
@@ -1419,13 +1222,7 @@ function App() {
     return (
       <VerifyEmailScreen
         firebaseUser={firebaseUser}
-        onVerified={async () => {
-          await reloadAuthUser(firebaseUser);
-          if (firebaseUser.emailVerified) {
-            await refreshAuthToken(firebaseUser);
-          }
-          setIsEmailVerified(firebaseUser.emailVerified);
-        }}
+        onVerified={() => refreshVerification(firebaseUser)}
         onLogout={() => void handleLogout()}
       />
     );
@@ -1762,12 +1559,12 @@ function App() {
               onLoadMorePollEvents: availablePollEventIds.length > pollEventLimit || hasMoreApplications
                 ? () => {
                     setPollEventLimit(n => n + 30);
-                    if (hasMoreApplications) setApplicationQueryLimit(n => n + 50);
+                    loadMoreApplications();
                   }
                 : undefined,
               pendingPollError: pollTaskError === pollTaskScope,
               onRetryPolls: () => retryPollTasks(n => n + 1),
-              onOpenPoll: (eventId: string, noticeId?: string) => setPollNotice({eventId, noticeId}),
+              onOpenPoll: openPoll,
               onOpenEventChange: (eventId: string) => {
                 setFocusedApplication(applications.find(app => app.eventId === eventId) ?? null);
                 setActiveTab("activity");
@@ -1905,7 +1702,7 @@ function App() {
                   arrival?.application.id === consumedEntry ? null : arrival,
                 onArrivalFocused: (id: string) => {
                   if (arrival?.application.id === id) {
-                    setConsumedEntry(id);
+                    consumeArrival();
                     void markOpened(arrival.notificationId);
                   }
                   setFocusedApplication(current => current?.id === id ? null : current);
@@ -1932,8 +1729,7 @@ function App() {
                 onCheckIn: (application: EventApplication, code: string) =>
                   checkInApplication(application, code),
                 hasMoreApplications,
-                onLoadMoreApplications: () =>
-                  setApplicationQueryLimit((current) => current + 50),
+                onLoadMoreApplications: loadMoreApplications,
                 hasMoreActivities,
                 onLoadMoreActivities: () => void loadMoreActivities(),
               }}
@@ -2078,9 +1874,9 @@ function App() {
           }
         />
       )}
-      {contactNotice&&<EventContacts onOpened={() => void markOpened(contactNotice.notificationId)} key={contactNotice.eventId+contactNotice.noticeId} eventId={contactNotice.eventId} noticeId={contactNotice.noticeId} messageId={contactNotice.messageId} start={contactNotice.inquiry?"inquiries":"notices"} onClose={()=>setContactNotice(null)}/>}
+      {contactNotice&&<EventContacts onOpened={() => void markOpened(contactNotice.notificationId)} key={contactNotice.eventId+contactNotice.noticeId} eventId={contactNotice.eventId} noticeId={contactNotice.noticeId} messageId={contactNotice.messageId} start={contactNotice.inquiry?"inquiries":"notices"} onClose={closeContact}/>}
       {pollNotice&&<QuestionnaireNotification onOpened={() => void markOpened(pollNotice.notificationId)} key={pollNotice.eventId+"_"+pollNotice.noticeId}
-        eventId={pollNotice.eventId} selectedId={pollNotice.noticeId} close={()=>setPollNotice(null)}/>}
+        eventId={pollNotice.eventId} selectedId={pollNotice.noticeId} close={closePoll}/>}
       {applicationEvent && (
         <ApplicationFlow
           key={appUser.uid + ":" + applicationEvent.id}
