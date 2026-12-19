@@ -360,7 +360,7 @@ await check("#94 paginated inquiries can find the oldest pending thread across e
   const second = await request({after: first.next, unresolved: true, search: "一番古い"});
   assert.equal(first.threads.length, 100);
   assert.equal(second.next, null);
-  assert.deepEqual(second.threads.map(({updatedAt, ...thread}) => thread),
+  assert.deepEqual(second.threads.map(({updatedAt: _updatedAt, ...thread}) => thread),
     [{id: "000", name: "一番古い相談者", resolved: false}]);
   assert.deepEqual(await request({after: first.next}, student), {threads: [], next: null});
 });
