@@ -1,3 +1,4 @@
+import { ReadFeedback, type ReadPhase } from "../../components/ui/ReadFeedback";
 import { RecruitmentRoster } from "./RecruitmentRoster";
 import { requestQuestionnaire as request, type QuestionnaireInput, type QuestionnairePoll as Poll } from "../../repositories/questionnaireRepository";
 import { QuestionnaireCreate } from "./QuestionnaireCreate";
@@ -150,15 +151,16 @@ function Questionnaires({
   const [polls, setPolls] = useState<Poll[]>([]);
   const [nextPollPage, setNextPollPage] = useState<string | null>(null);
   const [selectedPoll, setSelectedPoll] = useState<Poll>();
-  const [loadingPolls, setLoadingPolls] = useState(false);
+  const [listPhase, setListPhase] = useState<ReadPhase>("loading");
+  const [detailPhase, setDetailPhase] = useState<ReadPhase>("loading");
+  const [retryList, refreshList] = useState(0);
+  const [failedOlderPage, setFailedOlderPage] = useState(false);
   const [selected, setSelected] = useState(selectedId ?? "");
   const appliedSelection = useRef({selectedId, selectionVisit});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [version, refresh] = useState(0);
-  const [initialRetry, retryInitial] = useState(0);
-  const [initialFailed, setInitialFailed] = useState(false);
   const [accessVersion, refreshAccess] = useState(0);
   const poll = selectedPoll?.id === selected ? selectedPoll : undefined;
 
@@ -189,19 +191,21 @@ function Questionnaires({
 
   useEffect(() => {
     let active = true;
+    setListPhase("loading");
     const options = { eventId };
     void request<{polls: Poll[]; next: string | null}>("pollPage", options)
       .then((r) => {
         if (active) {
           setPolls(r.polls);
           setNextPollPage(r.next);
+          setListPhase("ready");
         }
       })
       .catch(() => {
-        if (active) setInitialFailed(true);
+        if (active) setListPhase("error");
       });
     return () => { active = false; };
-  }, [eventId, owner, initialRetry]);
+  }, [eventId, owner, retryList]);
 
   useEffect(() => {
     if (owner) return;
@@ -215,15 +219,17 @@ function Questionnaires({
   useEffect(() => {
     let active = true;
     if (!selected) return;
+    setDetailPhase("loading");
     const input = { eventId, pollId: selected };
     void request<Poll>("pollGet", input)
       .then((value) => { if (active) {
           setSelectedPoll(value);
+          setDetailPhase("ready");
           if (owner) setPolls((items) => items.some((item) => item.id === value.id)
             ? items.map((item) => item.id === value.id ? value : item)
             : [value, ...items]);
         } })
-      .catch((e) => { if (active) setError(getFirebaseErrorMessage(e)); });
+      .catch(() => { if (active) setDetailPhase("error"); });
     return () => {
       active = false;
     };
@@ -246,10 +252,10 @@ function Questionnaires({
   };
   const scoped = <T,>(action: string, input: QuestionnaireInput = {}) =>
     request<T>(action, { eventId, ...input });
-  if (!owner && !access && !polls.length && !selected && !nextPollPage && !error && !initialFailed) return null;
   const loadOlderPolls = async () => {
-    setLoadingPolls(true);
-    setError("");
+    if (listPhase === "loading" || !nextPollPage) return;
+    setListPhase("loading");
+    setFailedOlderPage(false);
     try {
       const result = await scoped<{polls: Poll[]; next: string | null}>(
         "pollPage", {after: nextPollPage},
@@ -259,10 +265,10 @@ function Questionnaires({
         return [...previous, ...result.polls.filter((item) => !ids.has(item.id))];
       });
       setNextPollPage(result.next);
-    } catch (error) {
-      setError(getFirebaseErrorMessage(error));
-    } finally {
-      setLoadingPolls(false);
+      setListPhase("ready");
+    } catch {
+      setFailedOlderPage(true);
+      setListPhase("error");
     }
   };
   return (
@@ -310,10 +316,7 @@ function Questionnaires({
         setSelected(id);
         refresh(n => n + 1);
       }} />}
-      {initialFailed && <div role="alert">アンケート一覧を取得できませんでした。
-        <button type="button" onClick={() => {setInitialFailed(false); retryInitial(n => n+1);}}>一覧を再取得</button>
-      </div>}
-      {selected && <button type="button" disabled={busy}
+      {selected && detailPhase !== "error" && <button type="button" disabled={busy}
         onClick={() => {setError(""); refresh(n => n+1);}}>選択中のアンケートを再取得</button>}
       {(polls.length > 0 || poll) && (
         <label>
@@ -336,11 +339,21 @@ function Questionnaires({
           </select>
         </label>
       )}
-      {nextPollPage && (
-        <button type="button" disabled={loadingPolls || busy} onClick={() => void loadOlderPolls()}>
+      <ReadFeedback phase={listPhase}
+        loading={polls.length ? "追加のアンケートを読み込み中です。" : "アンケート一覧を読み込み中です。"}
+        error={failedOlderPage ? "追加のアンケートを取得できませんでした。" : "アンケート一覧を取得できませんでした。"}
+        empty={!polls.length && !poll ? (nextPollPage
+          ? "読み込んだ範囲に表示できるアンケートはありません。" : "表示できるアンケートはありません。") : undefined}
+        onRetry={() => { if (failedOlderPage) void loadOlderPolls(); else refreshList(n => n + 1); }} />
+      {nextPollPage && listPhase !== "error" && (
+        <button type="button" disabled={listPhase === "loading" || busy} onClick={() => void loadOlderPolls()}>
           過去のアンケートを読み込む
         </button>
       )}
+      {selected && <ReadFeedback phase={detailPhase}
+        loading="選択中のアンケートを読み込み中です。"
+        error="選択中のアンケートを取得できませんでした。"
+        onRetry={() => refresh(n => n + 1)} />}
       {poll && (
         <div className="event-tool-stack">
           <p>{poll.eventTitle} {poll.startAt ? format.format(poll.startAt) + " 開催" : ""}</p>

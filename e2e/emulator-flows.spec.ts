@@ -573,6 +573,49 @@ test.describe("emulator-backed role flows", () => {
     }
   });
 
+  test("#234 preserves the student's applications and the organizer's participants when disconnected", async ({page}, testInfo) => {
+    const variant = projectVariant(testInfo.project.name);
+    await login(page, studentEmail(testInfo.project.name));
+    const nav = page.getByRole("navigation", { name: "メインナビゲーション" });
+    await nav.getByRole("button", {name: "活動", exact: true}).click();
+    const studentRow = page.locator(".application-item").first();
+    await expect(studentRow).toBeVisible();
+    const retryStudent = page.getByRole("button", {name: /申込状況.*再試行/});
+    await page.context().setOffline(true);
+    try {
+      await expect(page.getByRole("alert").filter({hasText: "申込状況を取得できませんでした"})).toBeVisible();
+      await retryStudent.click();
+      await expect(studentRow).toBeVisible();
+      await expect(page.getByText("まだ参加予定はありません。")).toHaveCount(0);
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await expect(retryStudent).toBeHidden();
+    await expect(studentRow).toBeVisible();
+    await nav.getByRole("button", {name: /^プロフィール/}).click();
+    await page.getByRole("button", {name: "ログアウト", exact: true}).click();
+
+    await login(page, organizationEmail(testInfo.project.name), password, null);
+    await page.getByRole("button", {name: /^イベント/}).click();
+    const title = `E2E 参加者管理 ${variant}`;
+    await page.getByRole("textbox", {name: "企画したイベントを検索"}).fill(title);
+    await page.locator(".managed-event-row").filter({hasText: title}).getByRole("button", {name: new RegExp("^" + escapeRegExp(title))}).click();
+    const participant = page.locator(".applicant-row").first();
+    await expect(participant).toBeVisible();
+    const retryParticipants = page.getByRole("button", {name: /参加者情報.*再試行/});
+    await page.context().setOffline(true);
+    try {
+      await expect(page.getByRole("alert").filter({hasText: "参加者情報を取得できませんでした"})).toBeVisible();
+      await retryParticipants.click();
+      await expect(participant).toBeVisible();
+      await expect(page.getByText("この活動にはまだ参加申請がありません。")).toHaveCount(0);
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await expect(retryParticipants).toBeHidden();
+    await expect(participant).toBeVisible();
+  });
+
   test("#236 keeps application and notification destinations scoped to the signed-in student", async ({page}, testInfo) => {
     testInfo.setTimeout(60_000);
     const suffix = projectSuffix(testInfo.project.name);
@@ -1398,6 +1441,49 @@ test.describe("emulator-backed role flows", () => {
       await expect(dialog.getByText("訂正後の問い合わせ", { exact: true })).toBeVisible();
     } finally {
       await deleteFirestoreDocument(`events/${id}`);
+    }
+  });
+
+  test("#234 retries an older inquiry page without removing the current messages or reply draft", async ({page}, testInfo) => {
+    const eventId = `event-e2e-open-${projectSuffix(testInfo.project.name)}`;
+    const waiting = Promise.withResolvers<void>();
+    let first = true;
+    await page.route("**/eventContact", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const data = route.request().postDataJSON().data;
+      if (data.eventId !== eventId || data.action !== "inquiryPage") return route.continue();
+      if (!data.before) await waiting.promise;
+      if (data.before && first) {
+        first = false;
+        return route.fulfill({status: 503, json: {error: {status: "UNAVAILABLE", message: "test"}}});
+      }
+      const item = {id: data.before ? "older" : "latest",
+        text: data.before ? "前の問い合わせ" : "直近の問い合わせ", fromOrganizer: true,
+        createdAt: Date.now()};
+      return route.fulfill({json: {result: {
+        title: "問い合わせの確認", replies: [item], next: data.before ? null : "older",
+        nextNewer: null, focus: null, thread: null, startAt: null,
+      }}});
+    });
+    try {
+      await login(page, studentEmail(testInfo.project.name), password, `/?join=${eventId}`);
+      await page.getByRole("button", {name: "主催者だけに問い合わせる"}).click();
+      const dialog = page.getByRole("dialog", {name: "イベントの連絡"});
+      await expect(dialog.getByRole("status").filter({hasText: "メッセージを読み込み中です"})).toBeVisible();
+      await expect(dialog.getByText("まだメッセージはありません。")).toHaveCount(0);
+      waiting.resolve();
+      await expect(dialog.getByText("直近の問い合わせ", {exact: true})).toBeVisible();
+      const draft = dialog.getByRole("textbox", {name: "問い合わせ内容"});
+      await draft.fill("返信の下書き");
+      await dialog.getByRole("button", {name: "古いメッセージを読み込む"}).click();
+      await expect(dialog.getByRole("alert")).toContainText("追加のメッセージを取得できませんでした");
+      await expect(draft).toHaveValue("返信の下書き");
+      await expect(dialog.getByText("直近の問い合わせ", {exact: true})).toBeVisible();
+      await dialog.getByRole("button", {name: /追加のメッセージ.*再試行/}).click();
+      await expect(dialog.getByText("前の問い合わせ", {exact: true})).toBeVisible();
+      await expect(draft).toHaveValue("返信の下書き");
+    } finally {
+      waiting.resolve();
     }
   });
 
@@ -2923,6 +3009,8 @@ test("student can open the planning dashboard and submit an event plan", async (
       id, title: "確認 " + id, eventTitle: "回答の切替", deadline, audience: "confirmed",
       questions: [{kind: "text", label: "連絡事項", options: []}],
     }));
+    let answerUnavailable = true;
+    let olderUnavailable = true;
     const saved = new Map<string, string[]>();
     const saving = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
@@ -2932,9 +3020,14 @@ test("student can open the planning dashboard and submit an event plan", async (
       if (data.eventId !== eventId) return route.continue();
       const result = (value: unknown) => route.fulfill({json: {result: value}});
       switch (data.action) {
-        case "pollPage": return result({polls, next: null});
+        case "pollPage":
+          if (data.after && olderUnavailable) return route.fulfill({status: 503, json: {error: {status: "UNAVAILABLE"}}});
+          return result(data.after ? {polls: [], next: null} : {polls, next: "older"});
+
         case "pollGet": return result(polls.find(poll => poll.id === data.pollId));
-        case "pollAnswer": return result({answers: saved.get(data.pollId) ?? null});
+        case "pollAnswer":
+          if (answerUnavailable) return route.fulfill({status: 503, json: {error: {status: "UNAVAILABLE"}}});
+          return result({answers: saved.get(data.pollId) ?? null});
         case "pollRespond": {
           started.resolve();
           await saving.promise;
@@ -2954,6 +3047,9 @@ test("student can open the planning dashboard and submit an event plan", async (
       const dialog = page.getByRole("dialog", {name: "追加アンケート"});
       const answers = dialog.getByRole("textbox", {name: "連絡事項"});
       const picker = dialog.getByRole("combobox", {name: "追加アンケート"});
+      await expect(dialog.getByRole("alert").filter({hasText: "保存済みの回答を取得できませんでした"})).toBeVisible();
+      answerUnavailable = false;
+      await dialog.getByRole("button", {name: /保存済みの回答.*再試行/}).click();
       const save = dialog.getByRole("button", {name: "回答を保存"});
       await save.click();
       await expect(dialog.getByRole("alert")).toContainText("設問1");
@@ -2966,6 +3062,12 @@ test("student can open the planning dashboard and submit an event plan", async (
       await expect(answers).toHaveValue("");
       await expect(answers).toBeEnabled();
       await answers.fill("次の回答の下書き");
+      await dialog.getByRole("button", {name: "過去のアンケートを読み込む"}).click();
+      await expect(dialog.getByRole("alert").filter({hasText: "追加のアンケートを取得できませんでした"})).toBeVisible();
+      await expect(answers).toHaveValue("次の回答の下書き");
+      olderUnavailable = false;
+      await dialog.getByRole("button", {name: /追加のアンケート.*再試行/}).click();
+      await expect(dialog.getByRole("button", {name: /追加のアンケート.*再試行/})).toBeHidden();
       saving.resolve();
       await expect.poll(() => saved.get("first")).toEqual(["最初の回答"]);
       await expect(answers).toHaveValue("次の回答の下書き");
