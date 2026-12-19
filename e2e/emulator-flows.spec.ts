@@ -2086,13 +2086,28 @@ test("student can open the planning dashboard and submit an event plan", async (
       .getByRole("navigation", { name: "メインナビゲーション" })
       .getByRole("button", { name: "プロフィール" })
       .click();
+    // Focus immediately on mount, before the dialog's deferred initial focus.
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const field = document.querySelector<HTMLTextAreaElement>(".action-reason-dialog textarea");
+        if (!field) return;
+        observer.disconnect();
+        field.focus();
+      });
+      observer.observe(document.body, {subtree:true, childList:true});
+    });
     await page.getByRole("button", { name: "退会を申請する" }).click();
     const deletionDialog = page.getByRole("alertdialog", {
       name: "退会・データ削除を申請",
     });
-    await deletionDialog
-      .getByLabel("退会理由・削除に関する連絡")
-      .fill(`${variant}でアプリ内退会申請を確認します。`);
+    const reason = deletionDialog.getByLabel("退会理由・削除に関する連絡");
+    await expect(reason).toBeVisible();
+    await page.evaluate(() => new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(reason).toBeFocused();
+    const reasonText = `${variant}でアプリ内退会申請を確認します。`;
+    await reason.fill(reasonText);
+    await expect(reason).toHaveValue(reasonText);
     await deletionDialog
       .getByRole("button", { name: "削除を申請する" })
       .click();
