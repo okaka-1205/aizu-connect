@@ -1,3 +1,4 @@
+import {requireRevision, revisionOf} from "../lib/documentRevision";
 import {createHash, randomUUID} from "node:crypto";
 import {FieldPath, FieldValue, Timestamp} from "firebase-admin/firestore";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
@@ -424,6 +425,7 @@ async function manageRecruitment(
         "募集案内を許可していないID、または無効なIDが含まれています。",
       );
     }
+    requireRevision(snap, input.revision);
     tx.set(ref, {targets: valid, updatedAt: stamp()});
     return {targets: valid};
   }
@@ -453,7 +455,7 @@ async function manageRecruitment(
   );
   if (action === "recruitmentList") {
     return {
-      targets: eligible,
+      revision: revisionOf(snap), targets: eligible,
       applied,
       notComing,
       missing: missing.length,
@@ -576,14 +578,19 @@ async function managePoll(
     id: doc.id,
     eventTitle: event.title,
     ...(owner ? {
-      pending: Boolean(doc.get("pendingDelivery")),
+      reminderRevision: doc.get("reminderRevision") ??
+        (doc.get("reminderAt") ? "legacy" : null),
+      pending: Boolean(doc.get("pendingDelivery")) &&
+        doc.get("deadline").toMillis() > Date.now(),
       reminderAt: doc.get("reminderAt")?.toMillis() ?? null,
       reminderSentAt: doc.get("reminderSentAt")?.toMillis() ?? null,
       reminderResult: doc.get("reminderResult") ?? null,
       reminderCount: doc.get("reminderCount") ?? null,
       initialCount: doc.get("initialCount") ?? null,
       initialSent: doc.get("initialSent") ?? null,
-      initialExpired: doc.get("initialExpired") ?? false,
+      initialExpired: doc.get("initialExpired") === true ||
+        (!!doc.get("pendingDelivery") &&
+        doc.get("deadline").toMillis() <= Date.now()),
     } : {}),
     startAt: event.startAt?.toMillis() ?? null,
     title: doc.get("title"),
@@ -697,12 +704,16 @@ async function managePoll(
   const answer = responses.doc(uid);
   const open = Date.now() < poll.deadline.toMillis();
   if (!owner && input.action === "pollAnswer") {
+    const saved = await tx.get(answer);
     return {
-      answers: restoreAnswers((await tx.get(answer)).get("answers")),
+      revision: revisionOf(saved),
+      answers: restoreAnswers(saved.get("answers")),
       open,
     };
   }
-  if (!owner && input.action === "pollRespond" && open) {
+  if (!owner && input.action === "pollRespond") {
+    if (!open) throw new HttpsError("out-of-range", "回答受付は終了しました。");
+    requireRevision(await tx.get(answer), input.revision);
     const questions = poll.questions as Question[];
     if (
       !Array.isArray(input.answers) ||
@@ -736,10 +747,19 @@ async function managePoll(
     if (!owner || !open) return deny();
     const job = reminderJob(eventId, id);
     const at = input.at;
+    const previous = poll.reminderRevision ??
+      (poll.reminderAt ? "legacy" : null);
+    if ((input.revision ?? null) !== previous) {
+      throw new HttpsError("aborted", "予約が変更されました。再取得してください。");
+    }
+    const reservation = randomUUID();
     if (at === null) {
-      tx.update(ref, {reminderAt: FieldValue.delete()});
+      tx.update(ref, {
+        reminderAt: FieldValue.delete(), reminderRevision: reservation,
+        reminderResult: FieldValue.delete(),
+      });
       tx.delete(job);
-      return {ok: true};
+      return {ok: true, revision: reservation};
     }
     if (typeof at !== "number" || !Number.isSafeInteger(at) ||
         at <= Date.now()) return invalid();
@@ -750,16 +770,16 @@ async function managePoll(
     }
     const scheduledAt = Timestamp.fromMillis(at);
     tx.update(ref, {
-      reminderAt: scheduledAt,
+      reminderAt: scheduledAt, reminderRevision: reservation,
       reminderResult: FieldValue.delete(),
       reminderCount: FieldValue.delete(),
       reminderSentAt: FieldValue.delete(),
     });
     tx.set(job, {
       eventId, pollId: id, scheduledAt, plannedAt: scheduledAt,
-      reservation: randomUUID(),
+      reservation,
     });
-    return {ok: true};
+    return {ok: true, revision: reservation};
   }
   if (
     !owner ||
@@ -840,7 +860,7 @@ const processPollReminder = async (
       if (poll.get("deadline").toMillis() <=
           Math.max(now.toMillis(), Date.now())) {
         tx.update(ref, {
-          reminderAt: FieldValue.delete(),
+          reminderAt: FieldValue.delete(), reminderRevision: randomUUID(),
           reminderResult: "expired",
           reminderCount: queued.get("sent") ?? 0,
         });
@@ -872,7 +892,7 @@ const processPollReminder = async (
           poll.get("reminderAt")?.isEqual(result.plannedAt)) {
         const expired = poll.get("deadline").toMillis() <= Date.now();
         tx.update(ref, {
-          reminderAt: FieldValue.delete(),
+          reminderAt: FieldValue.delete(), reminderRevision: randomUUID(),
           reminderSentAt: expired ? FieldValue.delete() : stamp(),
           reminderResult: expired ? "expired" : "processed",
           reminderCount: queued.get("sent") ?? 0,

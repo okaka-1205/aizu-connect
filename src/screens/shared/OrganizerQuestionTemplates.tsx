@@ -157,7 +157,11 @@ export function OrganizerQuestionTemplates<Question extends Schema>({
           )}
           <label>
             テンプレート名
-            <input value={name} maxLength={60} disabled={busy} onChange={event => setName(event.target.value)}/>
+            <input value={name} maxLength={60} disabled={busy}
+              onKeyDown={event => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault();
+              }}
+              onChange={event => setName(event.target.value)}/>
           </label>
           {validation && <p>{validation}</p>}
           <div className="event-tool-row">

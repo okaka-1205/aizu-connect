@@ -2,7 +2,8 @@ import { sourceLabel } from "../../lib/sourceLabel";
 import { PastAttendeePicker } from "./PastAttendeePicker";
 import { OrganizerQuestionTemplates } from "./OrganizerQuestionTemplates";
 import { registrationNumber } from "../organization/organizationDashboardLogic";
-import { useEffect, useRef, useState } from "react";
+import { PollSaved } from "./PollSaved";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { applicationStatusLabel } from "./applicationStatus";
 import type { AizuEvent, EventApplication } from "../../types/domain";
 import { createPortal } from "react-dom";
@@ -26,7 +27,9 @@ async function request<T>(action: string, data: Input = {}) {
     )({ action, ...data })
   ).data;
 }
+type Draft<T> = {value:T; revision:string|null};
 type Recruitment = {
+  revision:string|null;
   targets: string[];
   applied: number;
   notComing: number;
@@ -48,6 +51,7 @@ type Query = {
   options: string[];
 };
 type Poll = {
+  reminderRevision?:string|null;
   pending?: boolean;
   reminderAt?: number | null;
   reminderSentAt?: number | null;
@@ -81,9 +85,14 @@ const format = new Intl.DateTimeFormat("ja-JP", {
   timeStyle: "short",
 });
 
-export function QuestionnaireNotification({eventId,selectedId,close}:{
+export function QuestionnaireNotification({eventId,selectedId,close:finish}:{
   eventId:string;selectedId?:string;close:()=>void
 }){
+  const guard = useRef({busy:false, dirty:false});
+  const close = () => {
+    if (!guard.current.busy && (!guard.current.dirty ||
+      window.confirm("未保存の回答を破棄して閉じますか？"))) finish();
+  };
   const ref=useDialogAccessibility<HTMLDivElement>(close);
   return createPortal(
     <div className="report-backdrop" onClick={close}>
@@ -94,7 +103,7 @@ export function QuestionnaireNotification({eventId,selectedId,close}:{
           <h2>追加アンケート</h2>
           <button type="button" onClick={close}>閉じる</button>
         </div>
-        <EventQuestionnaires eventId={eventId} selectedId={selectedId}/>
+        <EventQuestionnaires eventId={eventId} selectedId={selectedId} guard={guard}/>
       </div>
     </div>,document.body,
   );
@@ -185,7 +194,9 @@ export function EventQuestionnaires({
   previous = [],
   selectedId,
   selectionVisit,
+  guard,
 }: {
+  guard?: {current:{busy:boolean; dirty:boolean}};
   eventId: string;
   owner?: boolean;
   previous?: Pick<AizuEvent, "id" | "title" | "startAt" | "endAt">[];
@@ -196,7 +207,11 @@ export function EventQuestionnaires({
   const [rosterVerified, setRosterVerified] = useState(false);
   const rosterRequest = useRef(0);
   const [access, setAccess] = useState<Access>();
-  const [targetDraft, setTargetDraft] = useState<string>();
+  const [rosterDraft, setRosterDraft] = useState<Draft<string>>();
+  const targetDraft = rosterDraft?.value;
+  const setTargetDraft = (value?:string) => setRosterDraft(current => value === undefined
+    ? undefined : {value, revision:current ? current.revision : settings?.revision ?? null});
+  const rosterConflict = rosterDraft && rosterDraft.revision !== (settings?.revision ?? null);
   const targets = targetDraft ?? settings?.targets.join("\n") ?? "";
   const [followersCursor, setFollowersCursor] = useState<string | null>(null);
   const [unimportedFollowers, setUnimportedFollowers] = useState<string[]>([]);
@@ -211,18 +226,22 @@ export function EventQuestionnaires({
   const [selectedPoll, setSelectedPoll] = useState<Poll>();
   const [loadingPolls, setLoadingPolls] = useState(false);
   const [selected, setSelected] = useState(selectedId ?? "");
-  const [reminderDrafts, setReminderDrafts] = useState<Record<string, string>>({});
+  const [reminderDrafts, setReminderDrafts] = useState<Record<string, Draft<string>>>({});
   const formatReminderInput = (millis?: number | null) =>
     millis ? new Date(millis + 9 * 3600_000).toISOString().slice(0, 16) : "";
-  const reminderInput = reminderDrafts[selected] ?? formatReminderInput(
+  const reminderInput = reminderDrafts[selected]?.value ?? formatReminderInput(
     selectedPoll?.id === selected ? selectedPoll.reminderAt : null,
   );
   const setReminderInput = (value: string) =>
-    setReminderDrafts(drafts => ({...drafts, [selected]: value}));
+    setReminderDrafts(drafts => ({...drafts, [selected]: {
+      value, revision:drafts[selected] ? drafts[selected].revision : selectedPoll?.reminderRevision ?? null,
+    }}));
   const [summary, setSummary] = useState<Responses>();
   const [storedAnswers, setStoredAnswers] = useState<Value[]>([]);
-  const [answerDrafts, setAnswerDrafts] = useState<Record<string, Value[]>>({});
-  const answers = answerDrafts[selected] ?? storedAnswers;
+  const [answerRevision, setAnswerRevision] = useState<string|null>(null);
+  const [answerDrafts, setAnswerDrafts] = useState<Record<string, Draft<Value[]>>>({});
+  const answerConflict = answerDrafts[selected] && answerDrafts[selected].revision !== answerRevision;
+  const answers = answerDrafts[selected]?.value ?? storedAnswers;
   const appliedSelection = useRef({selectedId, selectionVisit});
   const [ready, setReady] = useState(false);
   const [title, setTitle] = useState("");
@@ -235,6 +254,12 @@ export function EventQuestionnaires({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [version, refresh] = useState(0);
+  const onSaved = useContext(PollSaved);
+  useLayoutEffect(() => {
+    if (guard) guard.current = {busy, dirty:Object.keys(answerDrafts).length > 0};
+  }, [guard, busy, answerDrafts]);
+  const [initialRetry, retryInitial] = useState(0);
+  const [initialFailed, setInitialFailed] = useState(false);
   const [requestId, newRequestId] = useState(() => crypto.randomUUID());
   const [preview, setPreview] = useState<AudiencePreview>();
   const [confirmation, setConfirmation] = useState("");
@@ -262,6 +287,29 @@ export function EventQuestionnaires({
   const [rosterVersion, reloadRoster] = useState(0);
   const [publishedConflict, setPublishedConflict] = useState(false);
   const poll = selectedPoll?.id === selected ? selectedPoll : undefined;
+  const reminderConflict = reminderDrafts[selected] &&
+    reminderDrafts[selected].revision !== (poll?.reminderRevision ?? null);
+  const earliest = formatReminderInput(Date.now() + 60_000);
+  const latest = formatReminderInput(poll ? poll.deadline - 15 * 60_000 - 1 : null);
+  const canSchedule = earliest <= latest;
+  const validReminder = !!reminderInput && reminderInput >= earliest && reminderInput <= latest;
+  const [, updateClock] = useState(0);
+  useEffect(() => {
+    if (!poll?.deadline) return;
+    let timer: number;
+    const check = () => {
+      window.clearTimeout(timer);
+      const left = poll.deadline - Date.now();
+      updateClock(n => n + 1);
+      if (left > 0) timer = window.setTimeout(check, Math.min(left, 60000 - Date.now() % 60000));
+    };
+    timer = window.setTimeout(check, 0);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [poll?.deadline]);
 
   useEffect(() => {
     if (selectedId && (appliedSelection.current.selectedId !== selectedId ||
@@ -279,14 +327,12 @@ export function EventQuestionnaires({
           setNextPollPage(r.next);
         }
       })
-      .catch((e) => {
-        if (active) setError(getFirebaseErrorMessage(e));
-      });
+      .catch(() => { if (active) setInitialFailed(true); });
     if (owner) void request<AudiencePreview>("pollPreview", options)
       .then(r => {if (active) setPreview(r);})
-      .catch(e => {if (active) setError(getFirebaseErrorMessage(e));});
+      .catch(() => {if (active) setInitialFailed(true);});
     return () => { active = false; };
-  }, [eventId, owner]);
+  }, [eventId, owner, initialRetry]);
 
   useEffect(() => {
     let active = true;
@@ -341,10 +387,11 @@ export function EventQuestionnaires({
           if (active) setError(getFirebaseErrorMessage(e));
         });
     } else {
-      void request<{ answers: Value[] | null }>("pollAnswer", input)
+      void request<{ answers: Value[] | null; revision:string|null }>("pollAnswer", input)
         .then((r) => {
           if (active) {
             setStoredAnswers(r.answers ?? []);
+            setAnswerRevision(r.revision ?? null);
             setReady(true);
           }
         })
@@ -365,7 +412,16 @@ export function EventQuestionnaires({
       setNotice(await fn());
       if (reload) reloadRoster(n => n + 1);
     } catch (e) {
-      setError((e as {code?:string}).code === "functions/resource-exhausted"
+      const code = (e as {code?:string}).code;
+      if (code === "functions/aborted" || code === "functions/out-of-range") {
+        refresh(n => n + 1);
+        reloadRoster(n => n + 1);
+        setError(code === "functions/aborted"
+          ? "別の画面で更新されました。最新の保存内容を確認してください。"
+          : "回答受付は終了しました。");
+        return;
+      }
+      setError(code === "functions/resource-exhausted"
         ? "配信人数が上限を超えました。対象を5,000人以内にしてください。"
         : getFirebaseErrorMessage(e));
     } finally {
@@ -374,7 +430,7 @@ export function EventQuestionnaires({
   };
   const scoped = <T,>(action: string, input: Input = {}) =>
     request<T>(action, { eventId, ...input });
-  if (!owner && !access && !polls.length && !selected && !nextPollPage && !error) return null;
+  if (!owner && !access && !polls.length && !selected && !nextPollPage && !error && !initialFailed) return null;
   const loadOlderPolls = async () => {
     setLoadingPolls(true);
     setError("");
@@ -428,7 +484,7 @@ export function EventQuestionnaires({
             );
             setAccess((current) => current && {...current, following: result.following});
             return result.following ? "次回の募集案内を希望しました。" : "この主催者への希望を解除しました。";
-          }, false)}>{access.following ? "次回案内の希望を解除" : "次回案内を希望"}</button>
+          })}>{access.following ? "次回案内の希望を解除" : "次回案内を希望"}</button>
         </details>
       )}
       {owner && (
@@ -515,18 +571,33 @@ export function EventQuestionnaires({
               return "前回の対象を追加しました。確認して保存してください。";
             }, false)}>現在の入力に追加</button>
             <button type="button" disabled={busy} onClick={() => {
+              if (targetDraft !== undefined && !window.confirm("編集中の募集対象を置き換えますか？")) return;
               setTargetDraft(previousTargets.join("\n"));
               setPreviousRoster(null);
             }}>前回の対象で置き換え</button>
           </div>}
+          {rosterConflict && <div role="alert">
+            <p>保存済みの募集対象が変更されました。下の内容と入力を比較してください。</p>
+            <textarea aria-label="最新の募集対象" readOnly value={settings?.targets.join("\n") ?? ""}/>
+            <button type="button" disabled={busy} onClick={() =>
+              setRosterDraft({value:targets, revision:settings?.revision ?? null})}>最新の対象を確認して編集を続ける</button>
+          </div>}
           <button
             type="button"
-            disabled={busy || !settings?.open}
+            disabled={busy || !rosterVerified || !!rosterConflict || !settings?.open}
             onClick={() =>
               void run(async () => {
                 const saved = await scoped<{targets: string[]}>("recruitmentSave", {
+                  revision: rosterDraft ? rosterDraft.revision : settings?.revision,
                   targets: targets.trim().split(/\s+/).filter(Boolean),
+                }).catch(error => {
+                  if (error.code === "functions/failed-precondition") {
+                    setError("募集案内への同意がないか、無効なIDがあります。対象を確認してください。入力は残っています。");
+                    return null;
+                  }
+                  throw error;
                 });
+                if (!saved) return "";
                 rosterRequest.current++;
                 setRosterVerified(false);
                 setSettings(current => current && {...current, targets: saved.targets});
@@ -561,6 +632,7 @@ export function EventQuestionnaires({
           {settings && targets !== settings.targets.join("\n") &&
             <p>再案内の前に変更を保存するか、対象を再取得してください。</p>}
           <button type="button" disabled={busy} onClick={() => void run(async () => {
+            if (targetDraft !== undefined && !window.confirm("編集中の募集対象を破棄しますか？")) return "";
             rosterRequest.current++;
             const updated = await scoped<Recruitment>("recruitmentList");
             setSettings(updated);
@@ -842,6 +914,13 @@ export function EventQuestionnaires({
           </form>
         </details>
       )}
+      {initialFailed && <div role="alert">
+        アンケート一覧または対象人数を取得できませんでした。
+        <button type="button" disabled={busy} onClick={() => {
+          setInitialFailed(false);
+          retryInitial(n => n + 1);
+        }}>一覧と対象人数を再取得</button>
+      </div>}
       {selected && <button type="button" disabled={busy}
         onClick={() => {setError(""); refresh(n => n+1);}}>選択中のアンケートを再取得</button>}
       {(polls.length > 0 || poll) && (
@@ -895,17 +974,29 @@ export function EventQuestionnaires({
               {poll.reminderAt && <p>予約中 {format.format(poll.reminderAt)}（日本時間）</p>}
               <p>締切の15分より前に予約してください。予約時刻以降に、未回答の対象者へ通知します。</p>
               <label>通知予定（日本時間）
-                <input type="datetime-local" value={reminderInput} disabled={busy}
-                  min={formatReminderInput(Date.now() + 60_000)} max={formatReminderInput(poll.deadline - 16 * 60_000)}
+                <input type="datetime-local" value={reminderInput} disabled={busy || !canSchedule}
+                  min={earliest} max={latest}
                   onChange={(e) => setReminderInput(e.target.value)} />
               </label>
+              {!canSchedule ? <p>締切が近いため新しい予約はできません。</p> :
+                reminderInput && !validReminder && <p>現在より後で締切の15分より前の時刻を選んでください。</p>}
+              {reminderConflict && <p role="alert">
+                予約が変更されました。{!poll.reminderAt && "現在は予約なしです。"}
+                <button type="button" disabled={busy} onClick={() => setReminderDrafts(drafts => ({...drafts, [selected]: {value:reminderInput, revision:poll.reminderRevision ?? null}}))}>
+                  最新の予約を確認して編集を続ける
+                </button>
+              </p>}
               {reminderDrafts[poll.id] !== undefined && <p>通知予定の変更は未保存です。</p>}
               <div className="event-tool-row">
-                <button type="button" disabled={busy || !reminderInput} onClick={() => void run(async () => {
+                <button type="button" disabled={busy || !!reminderConflict || !validReminder} onClick={() => void run(async () => {
                   const at = tokyoTime(reminderInput).getTime();
-                  await scoped("pollSetReminder", {pollId: poll.id, at});
+                  if (at <= Date.now() || at + 15 * 60_000 >= poll.deadline) {
+                    updateClock(n => n + 1);
+                    return "予約可能な時間を確認してください。";
+                  }
+                  const saved = await scoped<{revision:string}>("pollSetReminder", {pollId: poll.id, at, revision:poll.reminderRevision ?? null});
                   setSelectedPoll(current => current?.id === poll.id
-                    ? {...current, reminderAt: at, reminderResult: undefined, reminderCount: undefined, reminderSentAt: undefined}
+                    ? {...current, reminderRevision:saved.revision, reminderAt: at, reminderResult: undefined, reminderCount: undefined, reminderSentAt: undefined}
                     : current);
                   setReminderDrafts(drafts => {
                     const next = {...drafts};
@@ -916,8 +1007,8 @@ export function EventQuestionnaires({
                   return "自動リマインドを予約しました。";
                 }, false)}>予約を保存</button>
                 {poll.reminderAt && <button type="button" disabled={busy} onClick={() => void run(async () => {
-                  await scoped("pollSetReminder", {pollId: poll.id, at: null});
-                  setSelectedPoll(current => current?.id === poll.id ? {...current, reminderAt: null} : current);
+                  const saved = await scoped<{revision:string}>("pollSetReminder", {pollId: poll.id, at: null, revision:poll.reminderRevision ?? null});
+                  setSelectedPoll(current => current?.id === poll.id ? {...current, reminderRevision:saved.revision, reminderAt: null, reminderResult:undefined} : current);
                   setReminderDrafts(drafts => {
                     const next = {...drafts};
                     delete next[poll.id];
@@ -988,6 +1079,7 @@ export function EventQuestionnaires({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (busy || answerConflict || poll.deadline <= Date.now()) return;
                 const invalidIndex = poll.questions.findIndex((q, i) => {
                   const answer = answers[i];
                   return q.kind === "text" ? !String(answer ?? "").trim() :
@@ -1001,9 +1093,11 @@ export function EventQuestionnaires({
                 }
                 void run(async () => {
                   await scoped("pollRespond", {
+                    revision: answerRevision,
                     pollId: poll.id,
                     answers: poll.questions.map((_, i) => answers[i] ?? ""),
                   });
+                  onSaved?.(eventId, poll.id);
                   setAnswerDrafts(drafts => {
                     const next = {...drafts};
                     delete next[poll.id];
@@ -1015,9 +1109,26 @@ export function EventQuestionnaires({
               }}
             >
               <p>回答は主催者に届きます。締切前は修正できます。</p>
+              {answerConflict && <div role="alert">
+                <p>別の画面で保存された回答</p>
+                <ol>{storedAnswers.map((value,index) => <li key={index}>
+                  {poll.questions[index]?.label}　{Array.isArray(value) ? value.join("、") : value}
+                </li>)}</ol>
+                <button type="button" onClick={() => setAnswerDrafts(drafts => ({
+                  ...drafts, [selected]:{value:answers, revision:answerRevision},
+                }))}>最新の回答を確認して編集を続ける</button>
+                <button type="button" onClick={() => setAnswerDrafts(drafts => {
+                  const next = {...drafts};
+                  delete next[selected];
+                  return next;
+                })}>入力を破棄して最新の回答を使用</button>
+              </div>}
               {poll.questions.map((q, i) => {
                 const update = (value: Value) =>
-                  setAnswerDrafts(drafts => ({...drafts, [poll.id]: Object.assign([...(drafts[poll.id] ?? answers)], {[i]: value})}));
+                  setAnswerDrafts(drafts => ({...drafts, [poll.id]: {
+                    revision: drafts[selected] ? drafts[selected].revision : answerRevision,
+                    value: Object.assign([...(drafts[poll.id]?.value ?? answers)], {[i]: value}),
+                  }}));
                 const current = answers[i];
                 return (
                   <fieldset
@@ -1069,7 +1180,7 @@ export function EventQuestionnaires({
               })}
               <button
                 type="submit"
-                disabled={busy || poll.deadline <= Date.now()}
+                disabled={busy || !!answerConflict || poll.deadline <= Date.now()}
               >
                 回答を保存
               </button>

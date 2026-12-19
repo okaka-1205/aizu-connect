@@ -60,6 +60,7 @@ import { useStudentNavigation } from "./hooks/useStudentNavigation";
 import { useEntry } from "./hooks/useEntry";
 import { clearEntry } from "./lib/entryLinks";
 import { EventContacts } from "./screens/shared/EventContacts";
+import { PollSaved } from "./screens/shared/PollSaved";
 import { QuestionnaireNotification } from "./screens/shared/EventQuestionnaires";
 import { detachWebPush } from "./lib/webPushDevice";
 import {
@@ -1516,6 +1517,12 @@ function App() {
   };
 
   return (
+    <PollSaved.Provider value={(eventId, id) => {
+      setPollTasks(previous => previous && previous.uid === activeStudentUid
+        ? {...previous, items:previous.items.filter(task => task.eventId !== eventId || task.id !== id)}
+        : previous);
+      retryPollTasks(n => n + 1);
+    }}>
     <div className="app-shell">
       <a className="skip-link" href="#student-main">
         メインコンテンツへ移動
@@ -2068,6 +2075,7 @@ function App() {
         />
       )}
     </div>
+    </PollSaved.Provider>
   );
 }
 
