@@ -10,6 +10,13 @@ export type Entry =
   | { kind: "notification"; id: string }
   | { kind: "invalid" };
 
+export function retryableEntryError(error: unknown, online: boolean) {
+  const code = error && typeof error === "object" && "code" in error ? error.code : null;
+  return (typeof code === "string" && [
+    "unavailable", "deadline-exceeded", "aborted", "internal", "unknown", "resource-exhausted",
+  ].includes(code)) || (error instanceof TypeError && !online);
+}
+
 const validId = /^[A-Za-z0-9_-]{1,200}$/;
 export function parseEntry(params: URLSearchParams): Entry | null {
   if (params.has("checkInEvent") || params.has("checkInCode")) {

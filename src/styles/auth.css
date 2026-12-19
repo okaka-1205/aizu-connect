@@ -596,11 +596,12 @@
   text-align: center;
 }
 .legal-links button {
-  padding: 0 2px;
+  min-height: 44px;
+  padding: 6px 8px;
+  font-size: 13px;
   border: 0;
   background: transparent;
   color: var(--brand);
-  font-size: inherit;
   font-weight: 800;
   text-decoration: underline;
   text-underline-offset: 2px;

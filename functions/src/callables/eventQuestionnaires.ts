@@ -32,13 +32,13 @@ const canReadPoll = (audience: string, status: string) =>
  * @param {string} uid Recipient of the notification.
  * @return {Promise<boolean>} Whether the current poll still needs a response.
  */
-export async function canReceivePollPush(
+export async function pollPushDeadline(
   tx: FirebaseFirestore.Transaction, eventId: unknown, pollId: unknown,
   uid: string,
-): Promise<boolean> {
+): Promise<number> {
   if (typeof eventId !== "string" || typeof pollId !== "string" ||
       !eventId || !pollId || eventId.includes("/") || pollId.includes("/")) {
-    return false;
+    return 0;
   }
   const poll = db.doc(`events/${eventId}/polls/${pollId}`);
   const [event, [current, application, response]] = await Promise.all([
@@ -49,11 +49,12 @@ export async function canReceivePollPush(
       poll.collection("pollResponses").doc(uid),
     ),
   ]);
-  return Boolean(event && current.exists &&
+  return (event && current.exists &&
     current.get("deadline")?.toMillis() > Date.now() &&
     !response.exists && application.get("studentId") === uid &&
     application.get("eventId") === eventId &&
-    canReadPoll(current.get("audience"), application.get("status")));
+    canReadPoll(current.get("audience"), application.get("status"))) ?
+    current.get("deadline").toMillis() : 0;
 }
 
 const stamp = () => FieldValue.serverTimestamp();
@@ -297,6 +298,7 @@ async function manageRecruitment(
 ) {
   const ref = recruitment(eventId);
   const snap = await tx.get(ref);
+  const rosterRevision = snap.get("revision") ?? revisionOf(snap);
   const targets: string[] = snap.get("targets") ?? [];
   const open =
     Date.now() <
@@ -425,9 +427,12 @@ async function manageRecruitment(
         "募集案内を許可していないID、または無効なIDが含まれています。",
       );
     }
-    requireRevision(snap, input.revision);
-    tx.set(ref, {targets: valid, updatedAt: stamp()});
-    return {targets: valid};
+    if ((input.revision ?? null) !== rosterRevision) {
+      throw new HttpsError("aborted", "最新の名簿を確認してください。");
+    }
+    const revision = randomUUID();
+    tx.set(ref, {targets: valid, updatedAt: stamp(), revision});
+    return {targets: valid, revision};
   }
   if (!["recruitmentList", "recruitmentRemind"].includes(action)) {
     return invalid();
@@ -455,7 +460,7 @@ async function manageRecruitment(
   );
   if (action === "recruitmentList") {
     return {
-      revision: revisionOf(snap), targets: eligible,
+      revision: rosterRevision, targets: eligible,
       applied,
       notComing,
       missing: missing.length,

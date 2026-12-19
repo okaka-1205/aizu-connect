@@ -13,7 +13,7 @@ import {
   canReceiveInquiryReplyPush, canReceiveNotice,
 } from "../services/eventContacts";
 
-import {canReceivePollPush} from "./eventQuestionnaires";
+import {pollPushDeadline} from "./eventQuestionnaires";
 
 const originalKinds = ["confirmed", "cancelled", "important"] as const;
 const optInKinds = ["pollInitial", "pollReminder", "inquiryReply"] as const;
@@ -203,7 +203,8 @@ export async function deliverWebPush(
     const delivery = db.doc(
       `pushReceipts/${hash(notification.id + "_" + device.id)}`,
     );
-    const token = await db.runTransaction(async (tx) => {
+    const claim = await db.runTransaction(async (tx) => {
+      let deadline = Infinity;
       const [done, account, pref, registered, currentNotice] =
         await tx.getAll(
           delivery,
@@ -222,10 +223,10 @@ export async function deliverWebPush(
         return null;
       }
       if (kind === "pollInitial" || kind === "pollReminder") {
-        const eligible = await canReceivePollPush(
+        deadline = await pollPushDeadline(
           tx, item.targetId, item.noticeId, uid,
         );
-        if (!eligible) {
+        if (!deadline) {
           return null;
         }
       } else if (kind === "inquiryReply") {
@@ -261,14 +262,20 @@ export async function deliverWebPush(
         uid,
         expiresAt: Timestamp.fromMillis(Date.now() + 7 * 86400_000),
       });
-      return String(registered.get("token"));
+      return {token: String(registered.get("token")), deadline};
     });
-    if (!token) continue;
+    if (!claim) continue;
+    const {token, deadline} = claim;
+    const ttl = Math.min(3600, Math.floor((deadline - Date.now()) / 1000));
+    if (ttl < 1) {
+      await delivery.update({state: "expired"});
+      continue;
+    }
     try {
       await send({
         token,
         data: {title: titles[kind], url: url.href, tag: notification.id},
-        webpush: {headers: {TTL: "3600"}},
+        webpush: {headers: {TTL: String(ttl)}},
       });
       await delivery.update({state: "sent"});
     } catch (error) {

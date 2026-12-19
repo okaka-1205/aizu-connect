@@ -3,7 +3,7 @@ import { PastAttendeePicker } from "./PastAttendeePicker";
 import { OrganizerQuestionTemplates } from "./OrganizerQuestionTemplates";
 import { registrationNumber } from "../organization/organizationDashboardLogic";
 import { PollSaved } from "./PollSaved";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { applicationStatusLabel } from "./applicationStatus";
 import type { AizuEvent, EventApplication } from "../../types/domain";
 import { createPortal } from "react-dom";
@@ -85,8 +85,8 @@ const format = new Intl.DateTimeFormat("ja-JP", {
   timeStyle: "short",
 });
 
-export function QuestionnaireNotification({eventId,selectedId,close:finish}:{
-  eventId:string;selectedId?:string;close:()=>void
+export function QuestionnaireNotification({eventId,selectedId,onOpened,close:finish}:{
+  eventId:string;selectedId?:string;onOpened?:()=>void;close:()=>void
 }){
   const guard = useRef({busy:false, dirty:false});
   const close = () => {
@@ -103,7 +103,7 @@ export function QuestionnaireNotification({eventId,selectedId,close:finish}:{
           <h2>追加アンケート</h2>
           <button type="button" onClick={close}>閉じる</button>
         </div>
-        <EventQuestionnaires eventId={eventId} selectedId={selectedId} guard={guard}/>
+        <EventQuestionnaires eventId={eventId} selectedId={selectedId} onOpened={onOpened} guard={guard}/>
       </div>
     </div>,document.body,
   );
@@ -195,7 +195,9 @@ export function EventQuestionnaires({
   selectedId,
   selectionVisit,
   guard,
+  onOpened,
 }: {
+  onOpened?:()=>void;
   guard?: {current:{busy:boolean; dirty:boolean}};
   eventId: string;
   owner?: boolean;
@@ -213,6 +215,8 @@ export function EventQuestionnaires({
     ? undefined : {value, revision:current ? current.revision : settings?.revision ?? null});
   const rosterConflict = rosterDraft && rosterDraft.revision !== (settings?.revision ?? null);
   const targets = targetDraft ?? settings?.targets.join("\n") ?? "";
+  const [followersDone, setFollowersDone] = useState(false);
+  const rosterFull = new Set(targets.split(/\s+/).filter(Boolean)).size >= 100;
   const [followersCursor, setFollowersCursor] = useState<string | null>(null);
   const [unimportedFollowers, setUnimportedFollowers] = useState<string[]>([]);
   const [previousId, setPreviousId] = useState("");
@@ -255,6 +259,10 @@ export function EventQuestionnaires({
   const [notice, setNotice] = useState("");
   const [version, refresh] = useState(0);
   const onSaved = useContext(PollSaved);
+  const opened = useEffectEvent(() => onOpened?.());
+  useEffect(() => {
+    if (ready && selectedId && selected === selectedId && selectedPoll?.id === selected && selectedPoll.eventTitle) opened();
+  }, [ready, selectedId, selected, selectedPoll]);
   useLayoutEffect(() => {
     if (guard) guard.current = {busy, dirty:Object.keys(answerDrafts).length > 0};
   }, [guard, busy, answerDrafts]);
@@ -287,6 +295,7 @@ export function EventQuestionnaires({
   const [rosterVersion, reloadRoster] = useState(0);
   const [publishedConflict, setPublishedConflict] = useState(false);
   const poll = selectedPoll?.id === selected ? selectedPoll : undefined;
+  const incompleteDelivery = poll?.initialExpired || (poll?.pending && poll.deadline <= Date.now());
   const reminderConflict = reminderDrafts[selected] &&
     reminderDrafts[selected].revision !== (poll?.reminderRevision ?? null);
   const earliest = formatReminderInput(Date.now() + 60_000);
@@ -490,7 +499,7 @@ export function EventQuestionnaires({
       {owner && (
         <details>
           <summary>募集対象と未回答者への案内</summary>
-          <button type="button" disabled={busy || !settings?.open} onClick={() => void run(async () => {
+          <button type="button" disabled={busy || !settings?.open || rosterFull || followersDone} onClick={() => void run(async () => {
             const result = unimportedFollowers.length ?
               {targets: unimportedFollowers, next: followersCursor} :
               await scoped<{targets: string[]; next: string | null}>(
@@ -503,9 +512,19 @@ export function EventQuestionnaires({
             setTargetDraft([...existing, ...imported].join("\n"));
             setUnimportedFollowers(available.slice(capacity));
             setFollowersCursor(result.next);
+            setFollowersDone(!result.next && available.length <= capacity);
             return `${imported.length}人のIDを取り込みました。${available.length > capacity || result.next ?
               "未取込の希望者がいます。対象を分けて確認してください。" : "対象を確認して保存してください。"}`;
           }, false)}>次回案内を希望した人を取り込む</button>
+          {rosterFull && <p>上限の100人です。対象を減らすと続きから取り込めます。</p>}
+          {!!unimportedFollowers.length && <p>このページの未取込 {unimportedFollowers.length}人</p>}
+          {followersCursor && <p>次のページにも候補がいます。</p>}
+          {followersDone && <p>最後のページまで確認しました。
+            <button type="button" disabled={busy} onClick={() => {
+              setFollowersDone(false);
+              setFollowersCursor(null);
+            }}>先頭から再確認する</button>
+          </p>}
           <PastAttendeePicker eventId={eventId} events={previous} targets={targets}
             disabled={busy || !settings?.open} onAdd={setTargetDraft}/>
           <label>
@@ -587,7 +606,7 @@ export function EventQuestionnaires({
             disabled={busy || !rosterVerified || !!rosterConflict || !settings?.open}
             onClick={() =>
               void run(async () => {
-                const saved = await scoped<{targets: string[]}>("recruitmentSave", {
+                const saved = await scoped<{targets: string[]; revision:string}>("recruitmentSave", {
                   revision: rosterDraft ? rosterDraft.revision : settings?.revision,
                   targets: targets.trim().split(/\s+/).filter(Boolean),
                 }).catch(error => {
@@ -600,7 +619,7 @@ export function EventQuestionnaires({
                 if (!saved) return "";
                 rosterRequest.current++;
                 setRosterVerified(false);
-                setSettings(current => current && {...current, targets: saved.targets});
+                setSettings(current => current && {...current, targets: saved.targets, revision:saved.revision});
                 setTargetDraft(undefined);
                 reloadRoster(n => n + 1);
                 return "募集対象を保存しました。";
@@ -952,9 +971,9 @@ export function EventQuestionnaires({
       {poll && (
         <div className="event-tool-stack">
           <p>{poll.eventTitle} {poll.startAt ? format.format(poll.startAt) + " 開催" : ""}</p>
-          <strong>{owner && (poll.pending ? "配信処理中　" : "配信済み　")}{poll.title}</strong>
+          <strong>{owner && (incompleteDelivery ? "配信未完了（締切）　" : poll.pending ? "配信処理中　" : "配信済み　")}{poll.title}</strong>
           {owner && poll.initialCount != null && <p>初回通知 {poll.initialSent ?? 0}人 / 配信開始時の対象 {poll.initialCount}人
-            {poll.initialExpired ? "（締切到達）" : poll.pending ? "（配信が途中です）" : "（辞退・回答済みなどは送信対象外）"}</p>}
+            {incompleteDelivery ? "（締切到達）" : poll.pending ? "（配信が途中です）" : "（辞退・回答済みなどは送信対象外）"}</p>}
           {owner && poll.pending && poll.deadline > Date.now() &&
             <button type="button" disabled={busy} onClick={() => void run(async () => {
               const result = await scoped<{sent?: number}>("pollResume",{pollId:poll.id});
@@ -966,7 +985,7 @@ export function EventQuestionnaires({
           {poll.deadline <= Date.now() && <p>回答受付は終了しました。</p>}
           <p>回答期限 {format.format(poll.deadline)}（日本時間）</p>
           {owner && poll.reminderResult === "expired" && <p role="status">締切までに自動リマインドを完了できませんでした。通知 {poll.reminderCount ?? 0}人。</p>}
-          {owner && poll.reminderResult === "retrying" && <p role="status">自動リマインドを再試行します。</p>}
+          {owner && poll.deadline > Date.now() && poll.reminderResult === "retrying" && <p role="status">自動リマインドを再試行します。</p>}
           {owner && poll.reminderSentAt && <p>前回処理 {format.format(poll.reminderSentAt)}（日本時間） · 通知 {poll.reminderCount ?? "不明"}人</p>}
           {owner && poll.deadline > Date.now() && (
             <details>

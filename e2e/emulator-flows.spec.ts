@@ -315,7 +315,7 @@ async function firestoreDocumentExists(pathname: string) {
 
 async function writeFirestoreDocument(
   pathname: string,
-  fields: Record<string, { stringValue?: string; integerValue?: string; timestampValue?: string }>,
+  fields: Record<string, { stringValue?: string; integerValue?: string; timestampValue?: string; booleanValue?: boolean }>,
   updateFields?: string[],
 ) {
   const projectId =
@@ -439,6 +439,10 @@ test.describe("emulator-backed role flows", () => {
     await input.fill(["existing", ...Array.from({length:99},(_, i) => "id-" + i)].join("\n"));
     await expect(page.getByRole("checkbox", {name:/重複する学生/})).toBeDisabled();
     await page.getByRole("checkbox", {name:/追加する学生/}).check();
+    page.once("dialog", dialog => dialog.dismiss());
+    await source.selectOption(sourceA);
+    await expect(source).toHaveValue(sourceB);
+    await expect(page.getByRole("checkbox", {name:/追加する学生/})).toBeChecked();
     const add = page.getByRole("button", {name:"選んだ人を募集対象に追加"});
     await expect(add).toBeDisabled();
     await expect(page.getByText(/除外 2件・名簿と重複 1人/)).toBeVisible();
@@ -527,6 +531,14 @@ test.describe("emulator-backed role flows", () => {
     await expect(row.getByRole("cell")).toHaveText(["オン","非対応","オフ"]);
     await page.getByRole("checkbox", {name:"参加が確定したとき"}).check();
     await expect(row.getByRole("cell")).toHaveText(["オン","非対応","オフ"]);
+    const toggle = page.getByRole("button", {name:"通知設定",exact:true});
+    await expect(page.getByText("メール通知に未保存の変更があります。")).toBeVisible();
+    await toggle.click();
+    await toggle.click();
+    const tabs = page.getByRole("navigation", {name:"メインナビゲーション"});
+    await tabs.getByRole("button", {name:"ホーム"}).click();
+    await tabs.getByRole("button", {name:"プロフィール"}).click();
+    await expect(page.getByRole("checkbox", {name:"参加が確定したとき"})).toBeChecked();
     const save = page.getByRole("button", {name:"メール通知設定を保存"});
     await save.click();
     await expect(row.getByRole("cell")).toHaveText(["オン","非対応","オン"]);
@@ -1798,6 +1810,32 @@ test("student can open the planning dashboard and submit an event plan", async (
     await expect(panel).not.toContainText(`student-e2e-${suffix}`);
     await expectNoHorizontalOverflow(page);
     expect(errors).toEqual([]);
+  });
+
+  test("#307 opens an application notification and leaves unrelated items unread", async ({page}, testInfo) => {
+    const suffix = projectSuffix(testInfo.project.name);
+    const uid = `student-late-${suffix}`;
+    const eventId = `event-e2e-checkin-${suffix}`;
+    const id = `entry_${suffix}_${testInfo.retry}`;
+    const path = `notifications/${id}`;
+    const fields = {
+      recipientId:{stringValue:uid}, type:{stringValue:"application_updated"},
+      targetType:{stringValue:"application"}, targetId:{stringValue:`${eventId}_${uid}`},
+      title:{stringValue:"参加確定"}, body:{stringValue:"申込内容を確認してください"},
+      isRead:{booleanValue:false}, createdAt:{timestampValue:new Date().toISOString()},
+    };
+    try {
+      await writeFirestoreDocument(path, fields);
+      await writeFirestoreDocument(path+"_other", fields);
+      await login(page, uid+"@u-aizu.ac.jp", password, "/?push="+id);
+      await expect(page.locator(".application-item").filter({hasText:"E2E 当日受付"})).toBeVisible();
+      await expect.poll(async () => (await readFirestoreDocument(path)).fields?.isRead?.booleanValue).toBe(true);
+      expect((await readFirestoreDocument(path+"_other")).fields?.isRead?.booleanValue).toBe(false);
+      expect(new URL(page.url()).searchParams.has("push")).toBe(false);
+    } finally {
+      await deleteFirestoreDocument(path);
+      await deleteFirestoreDocument(path+"_other");
+    }
   });
 
   test("confirmed participant can check in during the event window", async ({

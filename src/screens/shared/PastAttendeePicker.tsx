@@ -27,6 +27,7 @@ export function PastAttendeePicker({
   disabled: boolean;
   onAdd: (value: string) => void;
 }) {
+  const [selected, setSelected] = useState<string[]>([]);
   const [sourceId, setSourceId] = useState("");
   const pastEvents = events.filter(event => {
     const end = (event.endAt ?? event.startAt)?.toMillis();
@@ -41,30 +42,35 @@ export function PastAttendeePicker({
         <label>
           出席者の参照元
           <select value={source?.id ?? ""} disabled={disabled}
-            onChange={event => setSourceId(event.target.value)}>
+            onChange={event => {
+              if (selected.length && !window.confirm("未追加の選択を破棄して参照元を変更しますか？")) return;
+              setSelected([]);
+              setSourceId(event.target.value);
+            }}>
             <option value="">開催済みのイベントを選ぶ</option>
             {pastEvents.map(event => <option key={event.id} value={event.id}>{sourceLabel(event, events)}</option>)}
           </select>
         </label>
       ) : <p>参照できる開催済みイベントがありません。</p>}
       {source && <p>参照元「{sourceLabel(source, events)}」</p>}
-      {source && <AttendeePage key={source.id} eventId={eventId} source={source}
+      {source && <AttendeePage key={source.id} eventId={eventId} source={source} selected={selected} setSelected={setSelected}
         targets={targets} disabled={disabled} onAdd={onAdd}/>}
     </details>
   );
 }
 
 function AttendeePage({
-  eventId, source, targets, disabled, onAdd,
+  eventId, source, targets, disabled, onAdd, selected, setSelected,
 }: {
   eventId: string;
   source: Source;
+  selected: string[];
+  setSelected: React.Dispatch<React.SetStateAction<string[]>>;
   targets: string;
   disabled: boolean;
   onAdd: (value: string) => void;
 }) {
   const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [selected, setSelected] = useState<string[]>([]);
   const [next, setNext] = useState<string | null>();
   const [excluded, setExcluded] = useState(0);
   const [busy, setBusy] = useState(false);

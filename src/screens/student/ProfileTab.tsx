@@ -43,6 +43,7 @@ import { NotificationChannels } from "./NotificationChannels";
 
 export function ProfileTab({
   openNotificationSettings = false,
+  onNotificationDraft,
   appUser,
   applications,
   activities,
@@ -64,6 +65,7 @@ export function ProfileTab({
 }: {
   appUser: AppUser;
   openNotificationSettings?: boolean;
+  onNotificationDraft?: (value:boolean) => void;
   applications: EventApplication[];
   activities: ActivityRecord[];
   activityByMonth: { month: number; count: number }[];
@@ -129,6 +131,8 @@ export function ProfileTab({
   const [legalDocument, setLegalDocument] = useState<LegalDocument | null>(
     null,
   );
+  const [notificationDraft, setNotificationDraft] = useState(false);
+  useEffect(() => onNotificationDraft?.(notificationDraft), [notificationDraft, onNotificationDraft]);
   const [isNotificationSettingsOpen, setIsNotificationSettingsOpen] =
     useState(openNotificationSettings);
   useEffect(() => {
@@ -626,9 +630,9 @@ export function ProfileTab({
             className={isNotificationSettingsOpen ? "rotate-90" : ""}
           />
         </button>
-        {isNotificationSettingsOpen && (
-          <div className="notification-settings-panel">
-            <NotificationChannels key={appUser.uid} preferences={notificationPreferences}>
+        {(isNotificationSettingsOpen || notificationDraft) && (
+          <div hidden={!isNotificationSettingsOpen} style={!isNotificationSettingsOpen ? {display:"none"} : undefined} className="notification-settings-panel">
+            <NotificationChannels onDirty={setNotificationDraft} key={appUser.uid} preferences={notificationPreferences}>
               <InvitationPreference uid={appUser.uid}/>
               {(
                 [

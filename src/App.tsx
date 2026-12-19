@@ -10,6 +10,10 @@ import {
   doc,
   getDoc,
   getDocFromServer,
+  getCountFromServer,
+  query,
+  where,
+  runTransaction,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -695,8 +699,10 @@ function App() {
     !isAutoActivatingStudent
       ? appUser.uid
       : null;
-  const [contactNotice,setContactNotice]=useState<{eventId:string;noticeId?:string;messageId?:string;inquiry?:boolean}|null>(null);
-  const [pollNotice,setPollNotice]=useState<{eventId:string;noticeId?:string}|null>(null);
+  const [notificationDraft, setNotificationDraft] = useState(false);
+  useEffect(() => setNotificationDraft(false), [activeStudentUid]);
+  const [contactNotice,setContactNotice]=useState<{eventId:string;notificationId?:string;noticeId?:string;messageId?:string;inquiry?:boolean}|null>(null);
+  const [pollNotice,setPollNotice]=useState<{eventId:string;notificationId?:string;noticeId?:string}|null>(null);
   const [consumedEntry, setConsumedEntry] = useState("");
   const [focusedApplication, setFocusedApplication] = useState<EventApplication | null>(null);
   const [dismissedPushGuide, setDismissedPushGuide] = useState("");
@@ -768,25 +774,48 @@ function App() {
       document.removeEventListener("visibilitychange", refreshPending);
     };
   }, [activeStudentUid, activeTab, pollEventIds, pollNotice, pollTaskScope, pollTaskRetry]);
-  const openContactNotification=(item:NotificationItem)=>{
+  const markingRead = useRef(new Set<string>());
+  const markOpened = async (id?:string) => {
+    const uid = activeStudentUid;
+    if (!uid || !id || markingRead.current.has(id)) return;
+    markingRead.current.add(id);
+    try {
+      const ref = doc(db, "notifications", id);
+      await runTransaction(db, async tx => {
+        const item = await tx.get(ref);
+        if (item.data()?.recipientId !== uid || item.data()?.isRead !== false) return;
+        tx.update(ref, {isRead:true, readAt:serverTimestamp()});
+      });
+      if (auth.currentUser?.uid !== uid) return;
+      setNotifications(rows => rows.map(row => row.id === id ? {...row, isRead:true} : row));
+      const count = await getCountFromServer(query(collection(db,"notifications"),
+        where("recipientId","==",uid), where("isRead","==",false)));
+      if (auth.currentUser?.uid === uid) setUnreadNotificationTotal(count.data().count);
+    } catch {
+      if (auth.currentUser?.uid === uid) setMessage("通知の既読状態を更新できませんでした。", "error");
+    } finally {
+      markingRead.current.delete(id);
+    }
+  };
+  const openContactNotification=(item:NotificationItem, notificationId?:string)=>{
     if(item.targetId&&item.targetType==="event_poll"){
-      setPollNotice({eventId:item.targetId,noticeId:item.noticeId});
+      setPollNotice({notificationId,eventId:item.targetId,noticeId:item.noticeId});
       return true;
     }
     if(!item.targetId||!["event_notice","event_inquiry"].includes(item.targetType??""))return false;
-    setContactNotice({eventId:item.targetId,noticeId:item.noticeId,messageId:item.inquiryMessageId,inquiry:item.targetType==="event_inquiry"});
+    setContactNotice({notificationId,eventId:item.targetId,noticeId:item.noticeId,messageId:item.inquiryMessageId,inquiry:item.targetType==="event_inquiry"});
     return true;
   };
 
   const [readyStudentDataUid, setReadyStudentDataUid] = useState<string | null>(null);
-  const arrival = useEntry(
+  const {arrival, failed:entryFailed, retry:retryEntry, dismiss:dismissEntry} = useEntry(
     readyStudentDataUid === activeStudentUid && appUser?.termsVersion===TERMS_VERSION &&
     appUser.privacyVersion===PRIVACY_VERSION && appUser.eligibilityConfirmedAt
       ? activeStudentUid : null,
     {
       setTab: setActiveTab,
       notice: setMessage,
-      openNotice: item=>openContactNotification(item),
+      openNotice: item=>openContactNotification(item, item.id),
       openEvent: event=>{
         setEvents(current=>[...current.filter(item=>item.id!==event.id),event]);
         setActiveTab("search");
@@ -1627,6 +1656,11 @@ function App() {
         aria-label={tabLabels[activeTab]}
         tabIndex={-1}
       >
+        {entryFailed && <div role="alert" className="event-tool">
+          通信できなかったためリンク先を開けませんでした。
+          <button type="button" onClick={retryEntry}>リンクを再試行</button>
+          <button type="button" onClick={dismissEntry}>リンクを破棄</button>
+        </div>}
         {isNotificationOpen && (
           <NotificationPanel
             notifications={notifications}
@@ -1860,7 +1894,10 @@ function App() {
                 arrival: focusedApplication ? {application: focusedApplication} :
                   arrival?.application.id === consumedEntry ? null : arrival,
                 onArrivalFocused: (id: string) => {
-                  if (arrival) setConsumedEntry(arrival.application.id);
+                  if (arrival?.application.id === id) {
+                    setConsumedEntry(id);
+                    void markOpened(arrival.notificationId);
+                  }
                   setFocusedApplication(current => current?.id === id ? null : current);
                 },
                 applications: arrival ? [arrival.application,...applications.filter(a=>a.id!==arrival.application.id)] : applications,
@@ -1940,9 +1977,10 @@ function App() {
             />
           </Suspense>
         )}
-        {activeTab === "profile" && (
+        {(activeTab === "profile" || notificationDraft) && (
+          <div hidden={activeTab !== "profile"} style={{display:activeTab === "profile" ? "contents" : "none"}}>
           <Suspense fallback={<DeferredContentLoading />}>
-            <ProfileTab
+            <ProfileTab key={appUser.uid} onNotificationDraft={setNotificationDraft}
               openNotificationSettings={openNotificationSettings}
               appUser={appUser}
               applications={applications}
@@ -2016,6 +2054,7 @@ function App() {
               onLogout={() => void handleLogout()}
             />
           </Suspense>
+          </div>
         )}
       </main>
       {reportTarget && (
@@ -2028,8 +2067,8 @@ function App() {
           }
         />
       )}
-      {contactNotice&&<EventContacts key={contactNotice.eventId+contactNotice.noticeId} eventId={contactNotice.eventId} noticeId={contactNotice.noticeId} messageId={contactNotice.messageId} start={contactNotice.inquiry?"inquiries":"notices"} onClose={()=>setContactNotice(null)}/>}
-      {pollNotice&&<QuestionnaireNotification key={pollNotice.eventId+"_"+pollNotice.noticeId}
+      {contactNotice&&<EventContacts onOpened={() => void markOpened(contactNotice.notificationId)} key={contactNotice.eventId+contactNotice.noticeId} eventId={contactNotice.eventId} noticeId={contactNotice.noticeId} messageId={contactNotice.messageId} start={contactNotice.inquiry?"inquiries":"notices"} onClose={()=>setContactNotice(null)}/>}
+      {pollNotice&&<QuestionnaireNotification onOpened={() => void markOpened(pollNotice.notificationId)} key={pollNotice.eventId+"_"+pollNotice.noticeId}
         eventId={pollNotice.eventId} selectedId={pollNotice.noticeId} close={()=>setPollNotice(null)}/>}
       {applicationEvent && (
         <ApplicationFlow

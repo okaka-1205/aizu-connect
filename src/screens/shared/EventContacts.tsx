@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { httpsCallable } from "firebase/functions";
 import { createPortal } from "react-dom";
 import { functions } from "../../lib/firebase";
@@ -48,6 +48,7 @@ export function EventContacts({
   initialThread,
   messageId,
   onThreadViewed,
+  onOpened,
   onClose,
 }: {
   eventId: string;
@@ -56,12 +57,14 @@ export function EventContacts({
   manager?: boolean;
   initialThread?: string;
   messageId?: string;
+  onOpened?: () => void;
   onThreadViewed?: (thread: string) => void;
   onClose: () => void;
 }) {
   type Receipt = {text:string; count:number; audience:string; fileName:string|null};
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const attachment = useRef<HTMLInputElement>(null);
+  const opened = useEffectEvent(() => onOpened?.());
   const [view, setView] = useState(start);
   const threadViewed = useRef(onThreadViewed);
   useEffect(() => { threadViewed.current = onThreadViewed; }, [onThreadViewed]);
@@ -102,7 +105,9 @@ export function EventContacts({
     if (view === "notices") {
       void call<Notices>({ eventId, action: "list", noticeId, personal: !manager })
         .then((value) => {
-          if (current) setResult(value);
+          if (!current) return;
+          setResult(value);
+          if (start === "notices" && noticeId && value.history.some(note => note.id === noticeId)) opened();
         })
         .catch((e) => {
           if (current) setError(getFirebaseErrorMessage(e));
@@ -118,6 +123,8 @@ export function EventContacts({
         }).then((page) => {
           if (!current) return;
           setContext(page);
+          if (start === "inquiries" && (page.thread || page.replies.length || page.focus) &&
+            (!messageId || page.focus?.id === messageId)) opened();
           if (page.thread) setSelectedThread(page.thread);
           setReplies(page.replies);
           setOlder(page.next);
@@ -132,7 +139,7 @@ export function EventContacts({
     return () => {
       current = false;
     };
-  }, [eventId, initialThread, manager, messageId, noticeId, showLatest, thread, version, view]);
+  }, [eventId, initialThread, manager, messageId, noticeId, showLatest, start, thread, version, view]);
   useEffect(() => {
     if (view === "inquiries" && thread && context &&
       (!messageId || context.focus?.id === messageId)) threadViewed.current?.(thread);

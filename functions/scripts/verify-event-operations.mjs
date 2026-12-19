@@ -103,7 +103,9 @@ await check("#77 invitations respect opt-in and response state", async () => {
   const preview=await withEvent(owner,"eventQuestionnaires",{action:"recruitmentList"});
   assert.equal(preview.applied,2);
   await owner("eventQuestionnaires",{eventId,action:"recruitmentSave",targets:[]},409);
-  await withEvent(owner,"eventQuestionnaires",{action:"recruitmentSave",targets:preview.targets,revision:preview.revision});
+  const savedRoster = await withEvent(owner,"eventQuestionnaires",{action:"recruitmentSave",targets:preview.targets,revision:preview.revision});
+  assert.notEqual(savedRoster.revision, preview.revision);
+  assert.equal((await withEvent(owner,"eventQuestionnaires",{action:"recruitmentList"})).revision, savedRoster.revision);
   await owner("eventQuestionnaires",{eventId,action:"recruitmentSave",targets:[],revision:preview.revision},409);
   assert.equal(preview.missing,1);
   await withEvent(other,"eventQuestionnaires",{action:"recruitmentDecline"});

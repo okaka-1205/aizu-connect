@@ -14,7 +14,8 @@ import type { ChannelState, PushSetting } from "./NotificationChannels";
 const configured = import.meta.env.VITE_FIREBASE_WEB_PUSH_VAPID_KEY as
   string | undefined;
 
-export function WebPushSettings({ onChannelChange }: {
+export function WebPushSettings({ onChannelChange, onDirty }: {
+  onDirty: (changed:boolean) => void;
   onChannelChange: (state: ChannelState<PushSetting>) => void;
 }) {
   const [delivery, setDelivery] = useState(false);
@@ -31,6 +32,8 @@ export function WebPushSettings({ onChannelChange }: {
   const [permission, setPermission] = useState<NotificationPermission>("default");
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [preferences, setPreferences] = useState(defaults);
+  const dirty = (Object.keys(base) as PushSetting[]).some(key => preferences[key] !== base[key]);
+  useEffect(() => onDirty(dirty || busy), [onDirty, dirty, busy]);
   useEffect(() => {
     let active = true;
     if (
@@ -164,9 +167,10 @@ export function WebPushSettings({ onChannelChange }: {
                 type="checkbox"
                 checked={preferences[id]}
                 disabled={!loaded || busy || (hasPreferences && (!registered || permission !== "granted" || needsRefresh))}
-                onChange={(e) =>
-                  setPreferences((old) => ({ ...old, [id]: e.target.checked }))
-                }
+                onChange={(e) => {
+                  setStatus("");
+                  setPreferences({...preferences, [id]: e.target.checked});
+                }}
               />
               {label}
             </label>
@@ -190,7 +194,14 @@ export function WebPushSettings({ onChannelChange }: {
                     setBase({...defaults, ...data.preferences});
                     setStatus("通知の種類を保存しました。");
                   })
-                  .catch((error) => setError(getFirebaseErrorMessage(error)))
+                  .catch(error => {
+                    if (error.code === "functions/failed-precondition") {
+                      setRegistered(false);
+                      setRegistrationFailed(true);
+                      setNeedsRefresh(true);
+                      setError("端末登録が失効しました。「この端末を再登録」を押してください。");
+                    } else setError(getFirebaseErrorMessage(error));
+                  })
                   .finally(() => setBusy(false));
               }}
             >
@@ -224,6 +235,7 @@ export function WebPushSettings({ onChannelChange }: {
           </div>
         </>
       )}
+      {dirty && <p>ブラウザー通知に未保存の変更があります。</p>}
       {status && <p role="status">{status}</p>}
       {error && <p role="alert">{error}{" "}
         {!loaded && <button type="button" onClick={() => {
