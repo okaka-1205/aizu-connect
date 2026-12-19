@@ -37,7 +37,10 @@ const findCompletedOperation = async (action, targetId) => {
   );
 };
 
-for (const variant of ["desktop", "mobile", "tablet", "firefox", "webkit"]) {
+const projects = process.env.AIZU_E2E_PROJECTS?.split(",") ??
+  ["chromium", "mobile", "tablet", "firefox", "webkit"];
+for (const project of projects) {
+  const variant = project === "chromium" ? "desktop" : project;
   const userId = `admin-delete-user-${variant}`;
   const eventId = `admin-delete-event-${variant}`;
   const reportPrefix = `admin-delete-report-${variant}`;

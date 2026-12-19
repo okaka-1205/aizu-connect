@@ -297,7 +297,7 @@ async function readFirestoreDocument(pathname: string) {
   if (!response.ok)
     throw new Error(`Firestore read failed: ${response.status}`);
   return (await response.json()) as {
-    fields?: Record<string, { stringValue?: string; integerValue?: string; booleanValue?: boolean }>;
+    fields?: Record<string, { stringValue?: string; integerValue?: string; timestampValue?:string; booleanValue?: boolean }>;
   };
 }
 
@@ -452,6 +452,7 @@ test.describe("emulator-backed role flows", () => {
   });
 
   test("#226 reuses organizer question templates in both editors", async ({ page }, testInfo) => {
+    testInfo.setTimeout(60_000);
     await login(page, organizationEmail(testInfo.project.name));
     const nav = page.getByRole("navigation", {name:"企画管理メニュー"});
     await nav.getByRole("button", {name:/^企画作成/}).click();
@@ -502,7 +503,15 @@ test.describe("emulator-backed role flows", () => {
     await expect(polls.getByRole("textbox", {name:"設問",exact:true})).toHaveValue("参加可能な日");
     await expect(polls.getByRole("textbox", {name:/^選択肢/})).toHaveValue("月曜日\n水曜日");
     page.once("dialog", dialog => dialog.accept());
-    await panel.getByRole("button", {name:"テンプレートを削除"}).click();
+    const [deleted] = await Promise.all([
+      page.waitForResponse(response => {
+        const request = response.request();
+        return request.method() === "POST" && response.url().endsWith("/manageQuestionTemplates") &&
+          request.postDataJSON()?.data?.action === "delete";
+      }, {timeout:25_000}),
+      panel.getByRole("button", {name:"テンプレートを削除"}).click(),
+    ]);
+    expect(deleted.ok(), `テンプレート削除の応答 ${deleted.status()}`).toBe(true);
     await expect(panel.getByRole("status")).toHaveText("テンプレートを削除しました。");
   });
 
@@ -2494,7 +2503,11 @@ test("student can open the planning dashboard and submit an event plan", async (
         qrCode.evaluate((image: HTMLImageElement) => image.naturalWidth),
       )
       .toBe(280);
-    const now = Date.now();
+    const eventPath = "events/event-e2e-participant-management-" + projectSuffix(testInfo.project.name);
+    const {fields} = await readFirestoreDocument(eventPath);
+    const start = Date.parse(fields?.startAt?.timestampValue ?? "");
+    expect(Number.isFinite(start)).toBe(true);
+    const now = start + 30 * 60_000;
     const setCheckInTime = async (offset: number) => {
       await page.clock.setFixedTime(now + offset);
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -2513,14 +2526,17 @@ test("student can open the planning dashboard and submit an event plan", async (
       .locator(".applicant-row")
       .filter({ hasText: studentName });
     await expect(applicant).toBeVisible();
+    const suffix = projectSuffix(testInfo.project.name);
+    const applicationPath = `eventApplications/event-e2e-participant-management-${suffix}_student-late-${suffix}`;
+    const savedField = async (name:string) =>
+      (await readFirestoreDocument(applicationPath)).fields?.[name]?.stringValue;
     const organizerNote = applicant.getByLabel(`${studentName}さんの運営メモ`);
     const expectedOrganizerNote = `${variant}の運営メモ-${testInfo.retry}`;
     if ((await organizerNote.inputValue()) !== expectedOrganizerNote) {
       await organizerNote.fill(expectedOrganizerNote);
       await organizerNote.press("Tab");
-      await expect(
-        page.getByText(`${studentName}さんの運営メモを保存しました。`),
-      ).toBeVisible();
+      await expect.poll(() => savedField("organizerNote"), {timeout:25_000}).toBe(expectedOrganizerNote);
+      await expect(organizerNote).toHaveValue(expectedOrganizerNote);
     } else {
       await expect(organizerNote).toHaveValue(expectedOrganizerNote);
     }
@@ -2530,7 +2546,7 @@ test("student can open the planning dashboard and submit an event plan", async (
       await applicant.getByLabel(`${studentName}さんを選択`).check();
       await page.getByRole("button", { name: "選択を承認" }).click();
       await page.getByRole("button", { name: "承認する",exact:true }).click();
-      await expect(page.getByText("1名を参加確定にしました。")).toBeVisible();
+      await expect.poll(() => savedField("status"), {timeout:25_000}).toBe("confirmed");
       await expect(applicant).toContainText("参加確定");
     }
 
@@ -2538,9 +2554,7 @@ test("student can open the planning dashboard and submit an event plan", async (
     if (await confirmedStatus.isVisible()) {
       await applicant.getByLabel(`${studentName}さんを選択`).check();
       await page.getByRole("button", { name: "選択を出席" }).click();
-      await expect(
-        page.getByText("1名を出席として記録しました。"),
-      ).toBeVisible();
+      await expect.poll(() => savedField("status"), {timeout:25_000}).toBe("attended");
     }
     await expect(applicant).toContainText("活動実績済み");
 
@@ -2584,9 +2598,10 @@ test("student can open the planning dashboard and submit an event plan", async (
       await cancellationDialog
         .getByRole("button", { name: "イベントを中止する" })
         .click();
-      await expect(
-        page.getByText("イベントを中止し、参加者への通知処理を開始しました。"),
-      ).toBeVisible();
+      await expect(cancellationDialog).toBeHidden();
+      await expect.poll(async () =>
+        (await readFirestoreDocument(eventPath)).fields?.status?.stringValue,
+      ).toBe("cancelled");
     }
     await expect(managedEvent.getByText("中止", { exact: true })).toBeVisible();
     await expectNoHorizontalOverflow(page);

@@ -55,5 +55,6 @@ export default defineConfig({
       name: "webkit",
       use: { ...devices["Desktop Safari"] },
     },
-  ],
+  ].filter(project => !process.env.AIZU_E2E_PROJECTS ||
+    process.env.AIZU_E2E_PROJECTS.split(",").includes(project.name)),
 });
