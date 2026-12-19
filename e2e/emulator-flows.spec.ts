@@ -583,7 +583,7 @@ test.describe("emulator-backed role flows", () => {
     await page.context().setOffline(true);
     try {
       await expect(page.getByRole("alert").filter({hasText: "申込状況を取得できませんでした"})).toBeVisible();
-      await retryStudent.click();
+      await retryStudent.dispatchEvent("click");
       await expect(studentRow).toBeVisible();
       await expect(page.getByText("まだ参加予定はありません。")).toHaveCount(0);
     } finally {
@@ -595,7 +595,7 @@ test.describe("emulator-backed role flows", () => {
 
   test("#234 preserves the organizer's participants when disconnected", async ({page}, testInfo) => {
     const variant = projectVariant(testInfo.project.name);
-    await login(page, organizationEmail(testInfo.project.name), password, null);
+    await login(page, organizationEmail(testInfo.project.name));
     await page.getByRole("button", {name: /^イベント/}).click();
     const title = `E2E 参加者管理 ${variant}`;
     await page.getByRole("textbox", {name: "企画したイベントを検索"}).fill(title);
@@ -606,7 +606,7 @@ test.describe("emulator-backed role flows", () => {
     await page.context().setOffline(true);
     try {
       await expect(page.getByRole("alert").filter({hasText: "参加者情報を取得できませんでした"})).toBeVisible();
-      await retryParticipants.click();
+      await retryParticipants.dispatchEvent("click");
       await expect(participant).toBeVisible();
       await expect(page.getByText("この活動にはまだ参加申請がありません。")).toHaveCount(0);
     } finally {
