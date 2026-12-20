@@ -744,6 +744,10 @@ test.describe("emulator-backed role flows", () => {
       return route.continue();
     });
     await login(page, organizationEmail(testInfo.project.name));
+    const {fields} = await readFirestoreDocument(`events/${eventId}`);
+    const start = fields?.startAt?.timestampValue;
+    if (!start) throw new Error("The check-in fixture needs a start time.");
+    await page.clock.setFixedTime(new Date(start));
     await page.getByText("未返信の問い合わせと受付待ち", {exact:true}).click();
     const inquiry = page.getByRole("button", {name:/返信を待つ学生/});
     await inquiry.click();
@@ -756,6 +760,60 @@ test.describe("emulator-backed role flows", () => {
     await page.getByRole("button", {name:/受付待ち 3人/}).click();
     await expect(page.getByRole("navigation", {name:"イベント管理"}).getByRole("button", {name:"受付",exact:true}))
       .toHaveAttribute("aria-pressed","true");
+  });
+
+  test("#314 shows an unavailable participant count separately from zero", async ({page}, testInfo) => {
+    await login(page, organizationEmail(testInfo.project.name));
+    await page.getByRole("button", {name: /^イベント/}).click();
+    const title = `E2E 参加者管理 ${projectVariant(testInfo.project.name)}`;
+    await page.getByRole("textbox", {name: "企画したイベントを検索"}).fill(title);
+    const row = page.locator(".managed-event-row").filter({hasText: title});
+    const open = row.getByRole("button", {name: new RegExp("^" + escapeRegExp(title))});
+    await expect(open).toBeVisible();
+    await page.context().setOffline(true);
+    try {
+      await open.dispatchEvent("click");
+      await page.getByRole("navigation", {name: "イベント管理"})
+        .getByRole("button", {name: "概要", exact: true}).dispatchEvent("click");
+      await expect(page.getByRole("alert").filter({hasText: "参加人数を取得できませんでした。"})).toBeVisible();
+      await expect(page.getByText("参加確定 0人 · 確認待ち 0人", {exact:true})).toHaveCount(0);
+      await page.getByRole("button", {name: /参加人数.*再試行/}).dispatchEvent("click");
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await expect(page.getByText(/参加確定 \d+人 · 確認待ち \d+人/)).toBeVisible();
+  });
+
+  test("#315 refreshes the organizer home as check-in opens and closes", async ({page}, testInfo) => {
+    const eventId = `event-e2e-open-${projectSuffix(testInfo.project.name)}`;
+    const {fields} = await readFirestoreDocument(`events/${eventId}`);
+    const startAt = fields?.startAt?.timestampValue;
+    if (!startAt) throw new Error("The check-in fixture needs a start time.");
+    const start = Date.parse(startAt);
+    const end = fields.endAt?.timestampValue ? Date.parse(fields.endAt.timestampValue) : start + 12 * 3600_000;
+    const opensAt = start - 3 * 3600_000;
+    const closesAt = Math.max(start, end) + 24 * 3600_000;
+    let calls = 0;
+    let open = false;
+    await page.route("**/eventContact", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const data = route.request().postDataJSON().data;
+      if (data.action !== "organizationTasks") return route.continue();
+      if (data.eventId === eventId) calls++;
+      const checkInPending = data.eventId === eventId && open ? 3 : null;
+      return route.fulfill({json: {result: {waiting: [], next: null, checkInPending}}});
+    });
+    await login(page, organizationEmail(testInfo.project.name));
+    await page.clock.install({time: opensAt - 60_000});
+    await page.getByText("未返信の問い合わせと受付待ち", {exact:true}).click();
+    await expect.poll(() => calls).toBeGreaterThan(0);
+    const checkIn = page.getByRole("button", {name: /受付待ち 3人/});
+    await expect(checkIn).toHaveCount(0);
+    open = true;
+    await page.clock.fastForward(61_000);
+    await expect(checkIn).toBeVisible();
+    await page.clock.fastForward(closesAt - opensAt);
+    await expect(checkIn).toHaveCount(0);
   });
 
   test("#228 displays creation counts separately from acknowledgements", async ({page}, testInfo) => {
