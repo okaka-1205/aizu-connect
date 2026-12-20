@@ -46,7 +46,10 @@ const fingerprint = rows => rows.map(row => row.id + ":" + row.get("status")).so
 
 async function wave(name, jobs, acceptedCode) {
   const timing = [];
-  const counters = { documents: 0, emptyQueries: 0, stagedWrites: 0, fixtureWrites: 0 };
+  const counters = {
+    documents: 0, emptyQueries: 0, stagedWrites: 0, fixtureWrites: 0,
+    transactionAttempts: 0, retriedTransactions: 0, abortedTransactions: 0,
+  };
   const outcomes = [];
   let next = 0;
   const started = performance.now();
