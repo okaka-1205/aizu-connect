@@ -26,12 +26,14 @@ async function findReceipt(eventId: string) {
 export function ApplicationFlow({
   initialEvent,
   userId,
+  applicantName,
   editing,
   onClose,
   onSuccess,
 }: {
   initialEvent: AizuEvent;
   userId: string;
+  applicantName: string;
   editing?: EventApplication;
   onClose: () => void;
   onSuccess: (result: Result) => void;
@@ -151,6 +153,7 @@ export function ApplicationFlow({
   return (
     <ApplicationDialog
       event={event}
+      applicantName={applicantName}
       editing={editing}
       onClose={onClose}
       onSubmit={submit}

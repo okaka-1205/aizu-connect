@@ -704,13 +704,21 @@ function App() {
   const [contactNotice,setContactNotice]=useState<{eventId:string;notificationId?:string;noticeId?:string;messageId?:string;inquiry?:boolean}|null>(null);
   const [pollNotice,setPollNotice]=useState<{eventId:string;notificationId?:string;noticeId?:string}|null>(null);
   const [consumedEntry, setConsumedEntry] = useState("");
+  const [recruitmentEntry, setRecruitmentEntry] =
+    useState<{uid: string; eventId: string}>();
+  const [focusSubmitted, setFocusSubmitted] = useState<{uid: string; eventId: string}>();
+  const submittedApplication = focusSubmitted?.uid === activeStudentUid
+    ? applications.find(item => item.eventId === focusSubmitted?.eventId) : undefined;
   const [focusedApplication, setFocusedApplication] = useState<EventApplication | null>(null);
   const [dismissedPushGuide, setDismissedPushGuide] = useState("");
   const [openNotificationSettings, setOpenNotificationSettings] = useState(false);
   const [pollTaskError, setPollTaskError] = useState("");
   const [pollTaskRetry, retryPollTasks] = useState(0);
   useEffect(() => {
-    if (activeTab !== "activity") setFocusedApplication(null);
+    if (activeTab !== "activity") {
+      setFocusedApplication(null);
+      setFocusSubmitted(undefined);
+    }
     if (activeTab !== "profile") setOpenNotificationSettings(false);
   }, [activeTab]);
   const [pollTasks, setPollTasks] = useState<{uid: string; items: StudentPollTask[]}>();
@@ -817,6 +825,7 @@ function App() {
       notice: setMessage,
       openNotice: item=>openContactNotification(item, item.id),
       openEvent: event=>{
+        if (activeStudentUid) setRecruitmentEntry({uid: activeStudentUid, eventId: event.id});
         setEvents(current=>[...current.filter(item=>item.id!==event.id),event]);
         setActiveTab("search");
         setSelectedEventId(event.id);
@@ -1891,7 +1900,8 @@ function App() {
           <Suspense fallback={<DeferredContentLoading />}>
             <ActivityTab
               {...{
-                arrival: focusedApplication ? {application: focusedApplication} :
+                arrival: submittedApplication ? {application: submittedApplication} :
+                  focusedApplication ? {application: focusedApplication} :
                   arrival?.application.id === consumedEntry ? null : arrival,
                 onArrivalFocused: (id: string) => {
                   if (arrival?.application.id === id) {
@@ -1899,6 +1909,7 @@ function App() {
                     void markOpened(arrival.notificationId);
                   }
                   setFocusedApplication(current => current?.id === id ? null : current);
+                  if (submittedApplication?.id === id) setFocusSubmitted(undefined);
                 },
                 applications: arrival ? [arrival.application,...applications.filter(a=>a.id!==arrival.application.id)] : applications,
                 activities,
@@ -2075,6 +2086,7 @@ function App() {
           key={appUser.uid + ":" + applicationEvent.id}
           initialEvent={applicationEvent}
           userId={appUser.uid}
+          applicantName={appUser.displayName}
           editing={editingApplication}
           onClose={() => {setApplicationEvent(null);setEditingApplication(undefined);}}
           onSuccess={(status) => {
@@ -2087,6 +2099,16 @@ function App() {
             if(status === "received") {
               setActiveTab("activity");
               setMessage("申込の受付記録を確認しました。参加履歴をご確認ください。","success");
+              return;
+            }
+            if (recruitmentEntry?.uid === appUser.uid &&
+              recruitmentEntry.eventId === applicationEvent.id) {
+              setRecruitmentEntry(undefined);
+              setFocusSubmitted({uid: appUser.uid, eventId: applicationEvent.id});
+              setActiveTab("activity");
+              setMessage(status === "waitlisted"
+                ? "キャンセル待ちに登録しました。空きが出たら通知します。"
+                : "参加申請を送りました。主催者の確認後に参加確定のお知らせが届きます。", "success");
               return;
             }
             setActiveRoomId(`event_${applicationEvent.id}`);
