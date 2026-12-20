@@ -1878,6 +1878,45 @@ try {
     await db.doc(`pollReminderJobs/${id}`).delete();
   });
 
+  await check("#294 expired initial deliveries leave backlog and preserve counts", async () => {
+    const { readEventDeliveryBacklog } = requireFunctions("./lib/scheduled/eventDeliveryBacklog.js");
+    const eventRef = db.doc("events/expired-initial-delivery");
+    const poll = eventRef.collection("polls").doc("interrupted");
+    const history = eventRef.collection("deliveryHistory").doc("interrupted");
+    const notice = db.doc("notifications/expired-initial-delivery-existing");
+    const now = Timestamp.now();
+    const before = await readEventDeliveryBacklog(now);
+    const deadline = Timestamp.fromMillis(now.toMillis() - 1000);
+    const old = Timestamp.fromMillis(now.toMillis() - 60 * 60_000);
+    await Promise.all([
+      poll.set({deadline, pendingDelivery: ["remaining"], initialCount: 2, initialSent: 1}),
+      history.set({
+        state: "retrying", kind: "poll", resourceId: poll.id,
+        createdAt: old, planned: 2, sent: 1,
+      }),
+      notice.set({type: "event_poll", targetId: eventRef.id}),
+    ]);
+    try {
+      assert.equal((await readEventDeliveryBacklog(now)).retrying, before.retrying + 1);
+      await invoke("monitorEventDeliveryBacklog", owner, {});
+      await invoke("monitorEventDeliveryBacklog", owner, {});
+      const [current, row, backlog, notifications] = await Promise.all([
+        poll.get(), history.get(), readEventDeliveryBacklog(now),
+        db.collection("notifications").where("targetId", "==", eventRef.id).get(),
+      ]);
+      assert.equal(current.get("pendingDelivery"), undefined);
+      assert.equal(current.get("initialExpired"), true);
+      assert.equal(current.get("initialSent"), 1);
+      assert.equal(row.get("state"), "expired");
+      assert.equal(row.get("planned"), 2);
+      assert.equal(row.get("sent"), 1);
+      assert.equal(backlog.retrying, before.retrying);
+      assert.deepEqual(notifications.docs.map(doc => doc.id), [notice.id]);
+    } finally {
+      await Promise.all([poll.delete(), history.delete(), notice.delete()]);
+    }
+  });
+
   await check(
     "#125 #126 1000 recipients, same name, retry and reminders",
     async () => {
