@@ -81,7 +81,59 @@ npm --prefix functions run admin:reset-mfa -- admin@example.com \
 - 復旧を検知するとIssueへ時刻を記録して自動クローズする。
 - GitHubのスケジュール実行は遅延・停止する場合があるため、厳密なSLA監視ではない。リポジトリ活動が60日以上ない場合は、Actions画面で定期実行が有効か確認する。
 - Issue通知を受け取れるよう、GitHubアカウントの通知設定を有効にする。
-- 画面描画に失敗した場合は利用者へ問い合わせ番号が表示され、FunctionsのCloud Loggingへ`Client render error`として記録される。問い合わせ番号でログを検索し、エラー本文に個人情報が含まれていないことも確認する。
+- 画面描画に失敗した場合は利用者へ問い合わせ番号が表示され、FunctionsのCloud Loggingへ`Client render error`として記録される。問い合わせ番号でログを検索する。現行画面は本文やスタックを送らず、旧クライアントから届いても記録しない。
+
+### 申込・配信・受付の監視（#241）
+
+Firebaseプロジェクトの運用担当者が一次対応し、不在時はプロジェクト所有者に引き継ぐ。リリース担当者はデプロイ時刻（UTC）、Gitコミット、変更したFunctionsのサービス名とCloud Runリビジョンを運用記録に残す。比較する期間とリビジョンを絞ると、旧リビジョンのログを同じ集計に含めずに済む。Cloud Runのログにサービス名とリビジョンが付く。[Cloud Runのログ](https://docs.cloud.google.com/run/docs/logging)
+
+- `event_operation_v1` は操作名、結果、処理時間、固定の分類コードのみを出力する。申込・受付、アンケート配信／再開／再通知、定期催促、お知らせ配信、メールとWeb Pushを対象とする。ログは回数を数えるためのもので、個々の利用者や対象企画を識別する情報は含まない。
+- `rejected` は入力・状態・権限などの想定内の拒否として、障害の失敗率とは別に見る。外部メール事業者の拒否は `failed` に含める。メールとWeb Pushの `accepted` は事業者の受付を表し、端末側の受信確認とは区別する。応答が失われた `unconfirmed` は配信成否が判断できないため調査対象とする。
+- `retrying` は再試行の対象を別集計する。同じ通知が複数回試行される場合がある。配信済みの通知数は既存の配信履歴で確認する。
+- `event_delivery_backlog_v1` は15分ごとに、30分以上経過した進行中・再試行中の履歴と、予定時刻から30分以上経過した追加アンケートの催促を件数だけ集計する。履歴と催促ジョブは同じ案件を含む場合があるため、合算して件数を解釈しない。集計自体の失敗も同じ識別子で取得できる。
+
+Logs Explorer で次のフィルタを保存し、期間をリリース時刻に合わせる。Cloud Loggingのログ一致アラートにも同じフィルタを使える。[ログフィルタの書き方](https://docs.cloud.google.com/logging/docs/view/logging-query-language) [ログのアラート設定](https://docs.cloud.google.com/logging/docs/alerting/monitoring-logs)
+
+```text
+resource.type="cloud_run_revision"
+(
+  (jsonPayload.telemetry="event_operation_v1"
+   AND jsonPayload.outcome=("failed" OR "unconfirmed" OR "retrying"))
+  OR
+  (jsonPayload.telemetry="event_delivery_backlog_v1"
+   AND jsonPayload.outcome=("backlogged" OR "failed"))
+)
+```
+
+初回の有効化は `deliveryHistory` のコレクショングループインデックスが作成済みになってから対象Functionsを反映し、専用テスト環境で拒否・再試行・復旧のイベントを1件ずつ発生させる。ログの表示を確認してから、Cloud Monitoringで上のフィルタをログ一致アラートとして保存し、運用担当者の通知先を選ぶ。通知先を変えた際は試験環境で受信を確認する。リリースごとの失敗率は、ログバケットでObservability Analyticsが使える場合に次のSQLで集計できる。FROMのログビューと日付範囲は環境に合わせる。[SQL集計の使い方](https://docs.cloud.google.com/logging/docs/analyze/examples)
+
+```sql
+WITH operations AS (
+  SELECT
+    JSON_VALUE(resource.labels.service_name) AS service,
+    JSON_VALUE(resource.labels.revision_name) AS revision,
+    JSON_VALUE(json_payload.operation) AS operation,
+    JSON_VALUE(json_payload.outcome) AS outcome
+  FROM `PROJECT_ID.LOCATION.BUCKET_ID.LOG_VIEW_ID`
+  WHERE resource.type = 'cloud_run_revision'
+    AND JSON_VALUE(json_payload.telemetry) = 'event_operation_v1'
+)
+SELECT service, revision, operation,
+  COUNTIF(outcome IN ('succeeded', 'accepted')) AS completed,
+  COUNTIF(outcome IN ('failed', 'unconfirmed')) AS errors,
+  COUNTIF(outcome = 'retrying') AS retry_attempts,
+  COUNTIF(outcome = 'rejected') AS rejected,
+  SAFE_DIVIDE(
+    COUNTIF(outcome IN ('failed', 'unconfirmed')),
+    COUNTIF(outcome IN ('succeeded', 'accepted', 'failed', 'unconfirmed'))
+  ) AS error_rate
+FROM operations
+GROUP BY service, revision, operation
+```
+
+- **申込・受付**では、同じリビジョンで増えた分類コードを確認し、専用アカウントで申込結果と受付反映を確認する。想定外の失敗が続く場合は共通フローで直前のリリースと比較する。
+- **配信**では、対象の運用記録と画面の配信履歴にある送信済み数・未送信件数を照合する。アンケートは既存の「未送信の通知を再開」を使用する。メールやWeb Pushで応答が不明な場合は受領記録と事業者側の結果を確認し、同じ通知の再作成や受領記録の削除を避ける。
+- **復旧確認**は、申込・受付の操作が成功し、再試行数の増加が止まり、次の15分集計で該当する滞留が解消した時点を記録する。時刻・サービス・リビジョン・影響範囲・対応だけを運用記録に残す。
 
 ## バックアップと復元
 

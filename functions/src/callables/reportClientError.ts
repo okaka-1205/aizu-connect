@@ -1,10 +1,6 @@
 import {logger} from "firebase-functions";
 import {FieldValue} from "firebase-admin/firestore";
 import {onCall} from "firebase-functions/v2/https";
-import {
-  sanitizeClientErrorText,
-  sanitizeClientPath,
-} from "../applicationLogic";
 import {utcDateKey} from "../lib/adminMetrics";
 import {db} from "../lib/firebaseAdmin";
 
@@ -14,13 +10,15 @@ const enforceCallableAppCheck =
   (process.env.ENFORCE_CALLABLE_APP_CHECK ??
     process.env.ENFORCE_ADMIN_APP_CHECK) === "true";
 
-const optionalClientText = (value: unknown, maxLength: number) =>
-  typeof value === "string" ? value.trim().slice(0, maxLength) : "";
-
 const clientErrorId = (value: unknown) => {
-  const normalized = optionalClientText(value, 32).toUpperCase();
-  return /^[A-Z0-9]{8,32}$/.test(normalized) ? normalized : "UNKNOWN";
+  const normalized = typeof value === "string" ? value.toUpperCase() : "";
+  return /^[0-9A-F]{12}$/.test(normalized) ? normalized : "UNKNOWN";
 };
+
+const clientErrorTypes = new Set([
+  "Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError",
+  "FirebaseError",
+]);
 
 export const reportClientError = onCall(
   {
@@ -32,16 +30,14 @@ export const reportClientError = onCall(
   },
   async (request) => {
     const errorId = clientErrorId(request.data?.errorId);
-    logger.error("Client render error", {
+    const name = request.data?.name;
+    logger.write({
+      severity: "ERROR",
+      message: "Client render error",
+      telemetry: "client_render_v1",
       errorId,
-      userId: request.auth?.uid ?? null,
-      name: sanitizeClientErrorText(request.data?.name, 80),
-      clientMessage: sanitizeClientErrorText(request.data?.message, 500),
-      componentStack: sanitizeClientErrorText(
-        request.data?.componentStack,
-        3000,
-      ),
-      path: sanitizeClientPath(request.data?.path),
+      name: clientErrorTypes.has(name) ? name : "Other",
+      signedIn: Boolean(request.auth),
     });
     const metricDate = utcDateKey(new Date());
     await db
@@ -55,11 +51,8 @@ export const reportClientError = onCall(
         },
         {merge: true},
       )
-      .catch((error) => {
-        logger.warn("Unable to update client error metrics", {
-          errorId,
-          message: error instanceof Error ? error.message : "Unknown error",
-        });
+      .catch(() => {
+        logger.warn("Unable to update client error metrics", {errorId});
       });
     return {accepted: true, errorId};
   },
