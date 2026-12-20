@@ -1527,8 +1527,8 @@ function App() {
               pendingPollError: pollTaskErrors > 0,
               onRetryPolls: retryPollTasks,
               onOpenPoll: openPoll,
-              onOpenEventChange: (eventId: string) => {
-                setFocusedApplication(applications.find(app => app.eventId === eventId) ?? null);
+              onOpenApplication: (application: EventApplication) => {
+                setFocusedApplication(application);
                 setActiveTab("activity");
               },
               showNotificationGuide: Boolean(activeStudentUid && dismissedPushGuide !== activeStudentUid &&
