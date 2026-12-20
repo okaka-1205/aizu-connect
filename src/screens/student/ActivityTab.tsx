@@ -1,3 +1,4 @@
+import { ReadFeedback, type ReadPhase } from "../../components/ui/ReadFeedback";
 import {
   CalendarDays,
   Check,
@@ -50,6 +51,8 @@ export function ActivityTab(props: {
   onCancelApplication: (application: EventApplication) => void;
   onCheckIn: (application: EventApplication, code: string) => Promise<void>;
   hasMoreApplications?: boolean;
+  applicationsPhase: ReadPhase;
+  retryApplications: () => void;
   onLoadMoreApplications?: () => void;
   hasMoreActivities?: boolean;
   onLoadMoreActivities?: () => void;
@@ -91,7 +94,8 @@ export function ActivityTab(props: {
       if(!row)return;
       focusedId.current=application.id;
       row.scrollIntoView({block:"center"});
-      (row.querySelector<HTMLInputElement>(".student-check-in input")??row).focus({preventScroll:true});
+      const focusTarget = code ? row.querySelector<HTMLInputElement>(".student-check-in input") : null;
+      (focusTarget ?? row).focus({preventScroll: true});
       onArrivalFocused(application.id);
     });
     return ()=>cancelAnimationFrame(frame);
@@ -112,7 +116,7 @@ export function ActivityTab(props: {
           <h1>参加履歴</h1>
         </div>
         <div className="activity-total">
-          <strong>{props.applications.length}</strong>
+          <strong>{props.applications.length || (props.applicationsPhase === "ready" ? 0 : "—")}</strong>
           <span>申請</span>
         </div>
       </div>
@@ -153,15 +157,18 @@ export function ActivityTab(props: {
           action="イベントを探す"
           onClick={() => props.setActiveTab("search")}
         />
+        <ReadFeedback phase={props.applicationsPhase}
+          loading={props.applications.length ? "申込状況を更新中です。" : "申込状況を読み込み中です。"}
+          error="申込状況を取得できませんでした。"
+          onRetry={props.retryApplications}
+          empty={!visibleApplications.length ? (props.hasMoreApplications
+            ? "読み込んだ範囲に該当する申込・参加はありません。"
+            : activityView === "history" ? "これまでの申請・参加はありません。" : "まだ参加予定はありません。") : undefined}
+        />
         <div className="application-list activity-upcoming-list">
-          {visibleApplications.length === 0 ? (
+          {!visibleApplications.length && props.applicationsPhase === "ready" ? (
             <div className="empty-inline">
               <CalendarDays size={26} />
-              <p>
-                {activityView === "history"
-                  ? "これまでの申請・参加はありません。"
-                  : "まだ参加予定はありません。"}
-              </p>
               <button
                 type="button"
                 onClick={() => props.setActiveTab("search")}
@@ -227,6 +234,7 @@ export function ActivityTab(props: {
                     {application.status === "confirmed" && (
                       <form
                         className="student-check-in"
+                        noValidate
                         onSubmit={(submitEvent) => {
                           submitEvent.preventDefault();
                           const code = checkInCodes[application.id] ?? "";
@@ -235,6 +243,9 @@ export function ActivityTab(props: {
                               "6桁の受付コードを入力してください。",
                             );
                             setCheckInErrorId(application.id);
+                            const input = submitEvent.currentTarget.querySelector("input");
+                            input?.focus({ preventScroll: true });
+                            input?.scrollIntoView({ block: "center" });
                             return;
                           }
                           setCheckingInId(application.id);
@@ -250,30 +261,35 @@ export function ActivityTab(props: {
                             .finally(() => setCheckingInId(null));
                         }}
                       >
-                        <input
-                          aria-label={`${application.eventTitle}の受付コード`}
-                          aria-invalid={
-                            checkInErrorId === application.id &&
-                            Boolean(checkInError)
-                          }
-                          aria-describedby={
-                            checkInErrorId === application.id && checkInError
-                              ? `check-in-error-${application.id}`
-                              : undefined
-                          }
-                          inputMode="numeric"
-                          pattern="[0-9]{6}"
-                          maxLength={6}
-                          placeholder="当日の6桁受付コード"
-                          value={checkInCodes[application.id] ?? ""}
-                          onChange={(changeEvent) =>
-                            setCheckInCodes((current) => ({
-                              ...current,
-                              [application.id]:
-                                changeEvent.target.value.replace(/\D/g, ""),
-                            }))
-                          }
-                        />
+                        <label className="check-in-code-field">
+                          <span>当日の6桁受付コード</span>
+                          <input
+                            aria-label={`${application.eventTitle}の受付コード`}
+                            aria-invalid={
+                              checkInErrorId === application.id &&
+                              Boolean(checkInError)
+                            }
+                            aria-describedby={
+                              checkInErrorId === application.id && checkInError
+                                ? `check-in-error-${application.id}`
+                                : undefined
+                            }
+                            inputMode="numeric"
+                            enterKeyHint="go"
+                            autoComplete="off"
+                            disabled={checkingInId === application.id}
+                            pattern="[0-9]{6}"
+                            maxLength={6}
+                            value={checkInCodes[application.id] ?? ""}
+                            onChange={(changeEvent) =>
+                              setCheckInCodes((current) => ({
+                                ...current,
+                                [application.id]:
+                                  changeEvent.target.value.normalize("NFKC").replace(/\D/g, ""),
+                              }))
+                            }
+                          />
+                        </label>
                         <button
                           type="submit"
                           disabled={checkingInId === application.id}
@@ -285,21 +301,30 @@ export function ActivityTab(props: {
                           )}
                           受付する
                         </button>
+                        {checkInError && checkInErrorId === application.id && (
+                          <p
+                            className="inline-error"
+                            role="alert"
+                            id={`check-in-error-${application.id}`}
+                          >
+                            {checkInError}
+                          </p>
+                        )}
                       </form>
-                    )}
-                    {checkInError && checkInErrorId === application.id && (
-                      <small
-                        className="inline-error"
-                        role="alert"
-                        id={`check-in-error-${application.id}`}
-                      >
-                        {checkInError}
-                      </small>
                     )}
                     {application.status === "attended" && canSubmitSurvey && (
                       <ActivitySurvey application={application} draft={surveyDrafts[application.id]} onChange={draft=>setSurveyDrafts(current=>({...current,[application.id]:draft}))}/>
                     )}
                   </div>
+                  {application.status === "pending" && <small className="application-next-step">
+                    主催者の確認をお待ちください。結果は通知でお知らせします。
+                  </small>}
+                  {application.status === "waitlisted" && <small className="application-next-step">
+                    空きが出たら通知します。申請をやり直す必要はありません。
+                  </small>}
+                  {application.status === "confirmed" && <small className="application-next-step">
+                    開催案内はイベント詳細から確認できます。
+                  </small>}
                   <span className="status-chip">
                     {applicationStatusLabel(application.status)}
                   </span>
@@ -324,6 +349,7 @@ export function ActivityTab(props: {
             className="secondary-action"
             type="button"
             onClick={props.onLoadMoreApplications}
+            disabled={props.applicationsPhase !== "ready"}
           >
             <History size={15} />
             過去の申請をさらに50件読み込む

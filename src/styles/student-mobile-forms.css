@@ -1,0 +1,139 @@
+.application-progress button,
+.student-task-backdrop .icon-button,
+.questionnaire-answer-form .questionnaire-answer-actions button,
+.student-check-in button {
+  min-block-size: 44px;
+}
+
+.questionnaire-answer-form label:has(input:is([type="radio"], [type="checkbox"])) {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-block-size: 44px;
+  padding-block: 4px;
+}
+
+.questionnaire-answer-form input:is([type="radio"], [type="checkbox"]) {
+  flex: 0 0 18px;
+}
+
+.student-check-in {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 6px 8px;
+}
+
+.student-check-in .check-in-code-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.student-check-in input {
+  width: 100%;
+  min-height: 44px;
+  font-size: max(16px, 1rem);
+  scroll-margin-block: 3rem 8rem;
+}
+
+.student-check-in .inline-error {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 620px), (max-height: 500px) and (max-width: 950px) {
+  .report-backdrop.student-task-backdrop {
+    inset: var(--student-visible-top, 0px) 0 auto;
+    height: var(--student-visible-height, 100dvh);
+    padding: 0;
+    overscroll-behavior: contain;
+  }
+
+  .student-task-backdrop .application-dialog,
+  .student-task-backdrop .student-questionnaire-dialog {
+    width: 100%;
+    height: 100%;
+    max-height: 100%;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    scroll-padding-block: 5.5rem 6rem;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .student-task-backdrop .student-questionnaire-dialog {
+    display: block;
+    padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+  }
+
+  .student-task-backdrop .student-questionnaire-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--surface);
+    padding-block: 6px;
+  }
+
+  .student-task-backdrop .application-progress {
+    position: static;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 5rem), 1fr));
+  }
+
+  .student-task-backdrop :is(textarea, select, input:not([type="checkbox"], [type="radio"])) {
+    font-size: max(16px, 1rem);
+    scroll-margin-block: 0.5rem;
+  }
+
+  .student-task-backdrop .application-dialog-actions {
+    flex-wrap: wrap;
+  }
+
+  .student-task-backdrop .application-dialog-actions button,
+  .student-task-backdrop .event-tool .questionnaire-answer-actions button.primary-action {
+    flex: 1 1 7rem;
+    min-height: 48px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .student-task-backdrop .questionnaire-answer-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    display: grid;
+    gap: 6px;
+    padding-block: 8px max(8px, env(safe-area-inset-bottom));
+    background: var(--surface);
+  }
+
+  .student-task-backdrop[data-compact-viewport] .application-dialog-head,
+  .student-task-backdrop[data-compact-viewport] .student-questionnaire-head {
+    position: static;
+  }
+
+  .student-task-backdrop[data-compact-viewport] :is(.application-dialog, .student-questionnaire-dialog) {
+    scroll-padding-block-start: 0.75rem;
+  }
+}
+
+@media (max-width: 430px) {
+  .student-check-in {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .student-check-in > button {
+    width: 100%;
+    min-height: 48px;
+  }
+}
+
+.application-dialog-actions {
+  flex-wrap: wrap;
+}
+
+.application-step-error {
+  flex-basis: 100%;
+}

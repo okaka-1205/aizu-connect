@@ -4,9 +4,6 @@ import { ensureAppCheck, functions } from "../lib/firebase";
 export type ClientErrorReport = {
   errorId: string;
   name: string;
-  message: string;
-  componentStack: string;
-  path: string;
 };
 
 export const createErrorReference = () => {

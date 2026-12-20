@@ -1,5 +1,6 @@
 import {onCall} from "firebase-functions/v2/https";
 import {onDocumentCreated} from "firebase-functions/v2/firestore";
+import {monitorDelivery} from "../lib/eventOperationLog";
 import {activeCallableOptions, verifiedUid} from "../lib/activeCallable";
 import {
   dispatchNotice,
@@ -17,10 +18,10 @@ export const deliverEventNotice = onDocumentCreated(
     retry: true,
     region: "asia-northeast1",
   },
-  (event) =>
+  (event) => monitorDelivery("notice_delivery", () =>
     dispatchNotice(
       event.params.eventId,
       event.params.noticeId,
       event.params.jobId,
-    ),
+    )),
 );

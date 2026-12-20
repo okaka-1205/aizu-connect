@@ -8,6 +8,9 @@ import {
   activeCreator,
   verifiedUid,
 } from "../lib/activeCallable";
+import {
+  logScheduledDelivery, monitorEventCallable, questionnaireOperation,
+} from "../lib/eventOperationLog";
 import {requiredDocumentId} from "../lib/callableValidation";
 import {db} from "../lib/firebaseAdmin";
 import {readLiveEvent} from "../services/resourceLifecycle";
@@ -180,7 +183,7 @@ const consentingStudents = async (
 
 export const eventQuestionnaires = onCall(
   {...activeCallableOptions, timeoutSeconds: 300},
-  async (request) => {
+  monitorEventCallable(questionnaireOperation, async (request) => {
     const uid = verifiedUid(request);
     const input = request.data ?? {};
     const result = await db.runTransaction(async (tx) => {
@@ -277,7 +280,7 @@ export const eventQuestionnaires = onCall(
       return {ok: true, sent};
     }
     return result;
-  },
+  }),
 );
 
 /**
@@ -865,6 +868,7 @@ export const runPollReminders = async (now = Timestamp.now()) => {
 const processPollReminder = async (
   job: FirebaseFirestore.QueryDocumentSnapshot, now: Timestamp,
 ) => {
+  const startedAt = Date.now();
   const {eventId, pollId, scheduledAt, reservation} = job.data();
   const ref = db.doc(`events/${eventId}/polls/${pollId}`);
   const nextAttempt = Timestamp.fromMillis(now.toMillis() + reminderInterval);
@@ -902,13 +906,13 @@ const processPollReminder = async (
           reminderCount: queued.get("sent") ?? 0,
         });
         tx.delete(job.ref);
-        return null;
+        return "expired" as const;
       }
       if (!event || poll.get("pendingDelivery")) {
         tx.update(job.ref, {
           scheduledAt: nextAttempt, plannedAt: poll.get("reminderAt"),
         });
-        return null;
+        return "deferred" as const;
       }
       const recipients = (await roster(tx, eventId))
         .filter((app) => canReadPoll(poll.get("audience"), app.status))
@@ -923,6 +927,11 @@ const processPollReminder = async (
       };
     });
     if (!result) return;
+    if (result === "expired" || result === "deferred") {
+      logScheduledDelivery(result === "expired" ? "expired" : "retrying",
+        startedAt);
+      return;
+    }
     await deliverPoll(result);
     await db.runTransaction(async (tx) => {
       const [queued, poll] = await Promise.all([tx.get(job.ref), tx.get(ref)]);
@@ -939,8 +948,9 @@ const processPollReminder = async (
         tx.delete(job.ref);
       }
     });
+    logScheduledDelivery("succeeded", startedAt);
   } catch (error) {
-    console.error("Poll reminder failed", job.id, error);
+    logScheduledDelivery("retrying", startedAt, error);
     await db.runTransaction(async (tx) => {
       const [queued, poll] = await Promise.all([tx.get(job.ref), tx.get(ref)]);
       if (!poll.exists || !queued.exists ||
@@ -958,7 +968,7 @@ const processPollReminder = async (
       });
       tx.update(ref, {reminderResult: "retrying"});
     }).catch((retryError) => {
-      console.error("Poll reminder retry update failed", job.id, retryError);
+      logScheduledDelivery("failed", startedAt, retryError);
     });
   }
 };
