@@ -1529,6 +1529,131 @@ test.describe("emulator-backed role flows", () => {
   await expect(consent).not.toBeChecked();
 });
 
+test("#237 publishes the originating event report after switching events", async ({ page }, testInfo) => {
+  testInfo.setTimeout(60_000);
+  const suffix = projectSuffix(testInfo.project.name);
+  const { fields } = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
+  const events = [
+    { id: `report-origin-${suffix}-${testInfo.retry}`, title: "活動報告 元の企画" },
+    { id: `report-other-${suffix}-${testInfo.retry}`, title: "活動報告 別の企画" },
+  ];
+  for (const event of events) {
+    await writeFirestoreDocument(`events/${event.id}`, { ...fields, title: { stringValue: event.title }, startAt: {timestampValue: new Date(Date.now() + 91 * 86_400_000).toISOString()} });
+  }
+  let beginUpload!: () => void;
+  let releaseUpload!: () => void;
+  const started = new Promise<void>(resolve => { beginUpload = resolve; });
+  const gate = new Promise<void>(resolve => { releaseUpload = resolve; });
+  await page.route(url => url.searchParams.get("name")?.includes(`/${events[0].id}/`) ?? false, async route => {
+    if (route.request().method() === "POST") {
+      beginUpload();
+      await gate;
+    }
+    await route.continue();
+  });
+
+  await login(page, organizationEmail(testInfo.project.name));
+  await page.getByRole("button", { name: /^イベント/ }).click();
+  await page.getByRole("textbox", { name: "企画したイベントを検索" }).fill(events[0].title);
+  await page.locator(".managed-event-row").filter({ hasText: events[0].title })
+    .getByRole("button", { name: new RegExp("^" + events[0].title) }).click();
+  const management = page.getByRole("navigation", { name: "イベント管理" });
+  const openReport = () => management.getByRole("button", { name: "活動報告", exact: true }).click();
+  const body = page.getByLabel("活動報告本文");
+  const consent = page.getByRole("checkbox", { name: /本文・写真の権利/ });
+  await openReport();
+  await body.fill("送信を開始した企画Aの報告");
+  await page.getByLabel("活動報告の写真").setInputFiles(fixtureImage);
+  await consent.check();
+  await page.getByRole("button", { name: "活動報告を公開" }).click();
+  try {
+    await started;
+    await page.getByRole("button", { name: "イベントを変更" }).click();
+    await page.locator(".organization-event-picker-list button").filter({ hasText: events[1].title }).click();
+    await openReport();
+    await expect(body).toHaveValue("");
+    await body.fill("企画Bの下書き");
+  } finally {
+    releaseUpload();
+  }
+  await expect(page.getByText("活動報告を公開しました。")).toBeVisible();
+  await expect(body).toHaveValue("企画Bの下書き");
+  const saved = await readFirestoreDocument(`eventReports/${events[0].id}`);
+  expect(saved.fields?.summary?.stringValue).toBe("送信を開始した企画Aの報告");
+  await page.getByRole("button", { name: "イベントを変更" }).click();
+  await page.locator(".organization-event-picker-list button").filter({ hasText: events[0].title }).click();
+  await openReport();
+  await expect(body).toHaveValue("");
+
+  const pick = async (title: string) => {
+    await page.getByRole("button", { name: "イベントを変更" }).click();
+    await page.locator(".organization-event-picker-list button").filter({ hasText: title }).click();
+  };
+  await pick(events[1].title);
+  await openReport();
+  await expect(body).toHaveValue("企画Bの下書き");
+  const uid = `org-e2e-${suffix}`;
+  const role = async (value: "student" | "organization") => {
+    await writeFirestoreDocument(`users/${uid}`, { role: { stringValue: value } }, ["role"]);
+  };
+  try {
+    await role("student");
+    await expect(page.getByRole("navigation", { name: "メインナビゲーション" })).toBeVisible();
+    await page.getByRole("button", { name: "企画", exact: true }).click();
+    await page.locator(".organization-event-picker-list button")
+      .filter({ hasText: events[1].title }).click();
+    await openReport();
+    await expect(body).toHaveValue("");
+  } finally {
+    await role("organization");
+  }
+});
+
+test("#237 keeps the current event counts when an earlier request finishes last", async ({page}, testInfo) => {
+  const suffix = projectSuffix(testInfo.project.name);
+  const {fields} = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
+  const earlier = {id: `count-earlier-${suffix}`, title: "集計の検証 先の企画"};
+  const later = {id: `count-later-${suffix}`, title: "集計の検証 次の企画"};
+  for (const event of [earlier, later]) {
+    await writeFirestoreDocument(`events/${event.id}`, {
+      ...fields, title: {stringValue: event.title}, startAt: {timestampValue: new Date(Date.now() + 91 * 86_400_000).toISOString()}, createdAt: {timestampValue: new Date().toISOString()},
+    });
+  }
+  let release!: () => void;
+  let started!: () => void;
+  let sent!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const earlierStarted = new Promise<void>(resolve => { started = resolve; });
+  const earlierSent = new Promise<void>(resolve => { sent = resolve; });
+  await page.route("**/getOrganizerEventCounts", async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    const ids: string[] = route.request().postDataJSON().data.eventIds;
+    const earlierOnly = ids.length === 1 && ids[0] === earlier.id;
+    if (earlierOnly) {
+      started();
+      await gate;
+    }
+    await route.fulfill({json: {result: ids.map(id => ({
+      id, confirmed: id === later.id ? 7 : 3, pending: 0,
+    }))}});
+    if (earlierOnly) sent();
+  });
+  await login(page, organizationEmail(testInfo.project.name));
+  await page.getByRole("button", { name: /^イベント/ }).click();
+  const search = page.getByRole("textbox", { name: "企画したイベントを検索" });
+  const row = page.locator(".managed-event-row").filter({hasText: later.title});
+  try {
+    await search.fill(earlier.title);
+    await earlierStarted;
+    await search.fill(later.title);
+    await expect(row).toContainText("参加確定・出欠 7人");
+  } finally {
+    release();
+  }
+  await earlierSent;
+  await expect(row).toContainText("参加確定・出欠 7人");
+});
+
 test("#194 #195 opens quick creation details without a sticky footer", async ({page}, testInfo) => {
   await login(page, studentEmail(testInfo.project.name));
   await page.getByRole("button", {name: "企画"}).click();
