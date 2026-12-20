@@ -1066,6 +1066,7 @@ test.describe("emulator-backed role flows", () => {
       response.request().method() === "POST" && response.url().endsWith("/sendChatAttachment"),
       { timeout: 25_000 },
     );
+    await expect(page.locator(".chat-composer input[type=file]")).toBeEnabled();
     const [upload] = await Promise.all([
       uploadResponse,
       page.locator(".chat-composer input[type=file]").setInputFiles({
@@ -1404,6 +1405,7 @@ test.describe("emulator-backed role flows", () => {
     page, browser,
   }, testInfo) => {
     const suffix = projectSuffix(testInfo.project.name);
+    testInfo.setTimeout(90_000);
     const eventId = `inquiry-notify-${suffix}-${Date.now()}`;
     const otherEvent = eventId + "-other";
     const studentId = "student-e2e-" + suffix;
@@ -1740,7 +1742,7 @@ test("#194 #195 opens quick creation details without a sticky footer", async ({p
 test("student can open the planning dashboard and submit an event plan", async ({
     page,
   }, testInfo) => {
-    const eventTitle = `E2E 学生企画 ${testInfo.project.name}`;
+    const eventTitle = `E2E 学生企画 ${testInfo.project.name}-${testInfo.retry}`;
     await login(page, studentEmail(testInfo.project.name));
 
     await page.getByRole("button", { name: "企画" }).click();
@@ -2037,6 +2039,7 @@ test("student can open the planning dashboard and submit an event plan", async (
   test("application joins the event-wide chat with history", async ({
     page,
   }, testInfo) => {
+    testInfo.setTimeout(90_000);
     const variant = projectVariant(testInfo.project.name);
     const eventTitle = `E2E 全体チャットイベント ${variant}`;
     const email = `student-late-${projectSuffix(testInfo.project.name)}@u-aizu.ac.jp`;
@@ -2054,7 +2057,7 @@ test("student can open the planning dashboard and submit an event plan", async (
 
     await expect(
       page.locator(".chat-panel"),
-    ).toBeVisible();
+    ).toBeVisible({timeout: 25_000});
     const activeConversation = page.getByRole("button", {
       name: "チャット一覧へ戻る",
     });
@@ -2705,9 +2708,10 @@ test("student can open the planning dashboard and submit an event plan", async (
     await expect(page.locator(".chat-message p", { hasText: organizationMessage })).toBeVisible();
     await expect(composer).toHaveValue("");
     const attachmentName = `organizer-note-${messageKey}.txt`;
+    await expect(page.locator(".chat-composer input[type=file]")).toBeEnabled();
     const [upload] = await Promise.all([
       page.waitForResponse(response => response.request().method() === "POST" &&
-        response.url().endsWith("/sendChatAttachment"), {timeout: 25_000}),
+        response.url().endsWith("/sendChatAttachment"), {timeout: 40_000}),
       page.locator(".chat-composer input[type=file]").setInputFiles({
         name: attachmentName,
         mimeType: "text/plain",

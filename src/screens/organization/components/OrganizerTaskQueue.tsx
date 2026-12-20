@@ -63,23 +63,24 @@ function EventTasks({ event, refreshKey, onInquiry, onCheckIn }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const generation = useRef(0);
+  const requests = useRef({generation:0});
   const busyRef = useRef(false);
 
   useEffect(() => {
+    const cycle = requests.current;
     let current = true;
     const refresh = () => {
       if (document.hidden || busyRef.current) return;
-      const revision = ++generation.current;
+      const revision = ++cycle.generation;
       busyRef.current = true;
       setBusy(true);
       setError(false);
       void load(event.id).then(result => {
-        if (current && revision === generation.current) setPage(result);
+        if (current && revision === cycle.generation) setPage(result);
       }).catch(() => {
-        if (current && revision === generation.current) setError(true);
+        if (current && revision === cycle.generation) setError(true);
       }).finally(() => {
-        if (current && revision === generation.current) {
+        if (current && revision === cycle.generation) {
           busyRef.current = false;
           setBusy(false);
         }
@@ -89,7 +90,7 @@ function EventTasks({ event, refreshKey, onInquiry, onCheckIn }: {
     document.addEventListener("visibilitychange", refresh);
     return () => {
       current = false;
-      generation.current++;
+      cycle.generation++;
       busyRef.current = false;
       document.removeEventListener("visibilitychange", refresh);
     };
@@ -97,21 +98,21 @@ function EventTasks({ event, refreshKey, onInquiry, onCheckIn }: {
 
   async function more(after: Cursor) {
     if (busyRef.current) return;
-    const revision = ++generation.current;
+    const revision = ++requests.current.generation;
     busyRef.current = true;
     setBusy(true);
     setError(false);
     try {
       const result = await load(event.id, after);
-      if (revision === generation.current) setPage(previous => previous && ({
+      if (revision === requests.current.generation) setPage(previous => previous && ({
         ...previous, next: result.next,
         waiting: [...new Map([...previous.waiting, ...result.waiting]
           .map(thread => [thread.id, thread])).values()],
       }));
     } catch {
-      if (revision === generation.current) setError(true);
+      if (revision === requests.current.generation) setError(true);
     } finally {
-      if (revision === generation.current) {
+      if (revision === requests.current.generation) {
         busyRef.current = false;
         setBusy(false);
       }
