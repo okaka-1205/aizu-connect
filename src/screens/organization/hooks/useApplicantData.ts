@@ -1,6 +1,7 @@
 import { collection, onSnapshot, query, where } from "firebase/firestore";
 import { useEffect, useState } from "react";
-import { db } from "../../../lib/firebase";
+import { httpsCallable } from "firebase/functions";
+import { db, functions } from "../../../lib/firebase";
 import { timestampMillis } from "../../../lib/eventUtils";
 import type { EventApplication } from "../../../types/domain";
 
@@ -74,4 +75,37 @@ export function useEventApplicants(uid: string, eventId: string | null) {
     );
   }, [eventId, scope, uid]);
   return state?.scope === scope ? state.value : undefined;
+}
+
+type EventCounts = { id: string; confirmed: number; pending: number };
+
+export function useOrganizerEventCounts(uid: string, eventIds: string[]) {
+  const scope = JSON.stringify(eventIds);
+  const [state, setState] = useState<Load<EventCounts[]>>();
+  const ownerScope = JSON.stringify([uid, scope]);
+  useEffect(() => {
+    const events = JSON.parse(scope) as string[];
+    if (!events.length) return;
+    let current = true;
+    let loading = false;
+    const request = httpsCallable<{ eventIds: string[] }, EventCounts[]>(
+      functions, "getOrganizerEventCounts",
+    );
+    const refresh = () => {
+      if (document.hidden || loading) return;
+      loading = true;
+      void request({ eventIds: events }).then(({data}) => {
+        if (current) setState({scope: ownerScope, value: data});
+      }).catch(() => {
+        if (current) setState({scope: ownerScope, value: "error"});
+      }).finally(() => { loading = false; });
+    };
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      current = false;
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [ownerScope, scope]);
+  return state?.scope === ownerScope ? state.value : undefined;
 }

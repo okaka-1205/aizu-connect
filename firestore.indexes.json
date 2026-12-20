@@ -1,6 +1,15 @@
 {
   "indexes": [
     {
+      "collectionGroup": "eventApplications",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "organizationId", "order": "ASCENDING" },
+        { "fieldPath": "eventId", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "deliveryHistory",
       "queryScope": "COLLECTION",
       "fields": [
