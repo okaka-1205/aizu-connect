@@ -1,4 +1,5 @@
 import {createHash, randomUUID} from "node:crypto";
+import {logTransportOutcome, monitorDelivery} from "../lib/eventOperationLog";
 import {FieldValue, Timestamp} from "firebase-admin/firestore";
 import {onDocumentCreated} from "firebase-functions/v2/firestore";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
@@ -169,7 +170,9 @@ export async function deliverEventEmail(
     return attempts + 1;
   });
   if (!claimed) return;
-  let state = "skipped";
+  const startedAt = Date.now();
+  let state: "rateLimited" | "accepted" | "rejected" |
+    "unconfirmed" | "skipped" = "skipped";
   try {
     // Recheck after the claim so changes made while claiming suppress delivery.
     const [currentAddress, currentSettings] = await Promise.all([
@@ -194,6 +197,8 @@ export async function deliverEventEmail(
     state = "unconfirmed";
   }
   await receipt.update({state});
+  logTransportOutcome("email_delivery",
+    state === "rateLimited" ? "rejected" : state, startedAt);
   // Only an explicit rate limit is safe to retry. Recheck consent on re-entry.
   if (state === "rateLimited" && claimed < 3) {
     throw new Error("Event email rate limited");
@@ -212,21 +217,23 @@ export const dispatchEventEmail = onDocumentCreated({
   if (!key) throw new Error("Email transport is not configured");
   const origin = process.env.WEB_PUSH_APP_ORIGIN ??
     "https://aizu-connect-prod.web.app";
-  await deliverEventEmail(event.data, origin, async (message) => {
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      signal: AbortSignal.timeout(15000),
-      headers: {
-        "Authorization": `Bearer ${key}`,
-        "Content-Type": "application/json",
-        "Idempotency-Key": message.key,
-      },
-      body: JSON.stringify({
-        from, to: [message.to], subject: message.subject, text: message.text,
-      }),
-    });
-    await response.body?.cancel();
-    if (response.status >= 500) throw new Error("Email outcome unknown");
-    return response.status === 429 ? "rateLimited" : response.ok;
-  });
+  const notice = event.data;
+  await monitorDelivery("email_delivery", () =>
+    deliverEventEmail(notice, origin, async (message) => {
+      const response = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        signal: AbortSignal.timeout(15000),
+        headers: {
+          "Authorization": `Bearer ${key}`,
+          "Content-Type": "application/json",
+          "Idempotency-Key": message.key,
+        },
+        body: JSON.stringify({
+          from, to: [message.to], subject: message.subject, text: message.text,
+        }),
+      });
+      await response.body?.cancel();
+      if (response.status >= 500) throw new Error("Email outcome unknown");
+      return response.status === 429 ? "rateLimited" : response.ok;
+    }));
 });

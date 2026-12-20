@@ -778,7 +778,7 @@ export const dispatchNotice = async (
     .collection("noticeDeliveries")
     .doc(jobId);
   const job = (await ref.get()).data();
-  if (!job || !Array.isArray(job.recipients)) return;
+  if (!job || !Array.isArray(job.recipients)) return false;
   const reminder = job.reminder === true;
   const history = typeof job.historyId === "string" ?
     deliveryHistory(eventId).doc(job.historyId) : null;
@@ -837,4 +837,5 @@ export const dispatchNotice = async (
     }
     tx.delete(ref);
   });
+  return true;
 };

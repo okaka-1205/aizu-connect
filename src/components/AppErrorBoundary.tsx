@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { Component, type ReactNode } from "react";
 
 type AppErrorBoundaryState = {
   hasError: boolean;
@@ -15,23 +15,13 @@ export class AppErrorBoundary extends Component<
     return { hasError: true, errorId: "" };
   }
 
-  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+  componentDidCatch(error: Error) {
     const fallbackReference = `${Date.now()}`.slice(-8);
-    console.error("Aizu Connect could not render the current screen.", {
-      error,
-      componentStack: errorInfo.componentStack,
-    });
     void import("../services/errorReporting")
       .then(({ createErrorReference, reportClientError }) => {
         const errorId = createErrorReference();
         this.setState({ errorId });
-        return reportClientError({
-          errorId,
-          name: error.name,
-          message: error.message,
-          componentStack: errorInfo.componentStack ?? "",
-          path: globalThis.location.pathname,
-        });
+        return reportClientError({ errorId, name: error.name }).catch(() => undefined);
       })
       .catch(() => {
         this.setState({ errorId: fallbackReference });

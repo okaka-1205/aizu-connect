@@ -1,3 +1,4 @@
+import {logTransportOutcome, monitorDelivery} from "../lib/eventOperationLog";
 import {createHash} from "node:crypto";
 import {FieldValue, Timestamp} from "firebase-admin/firestore";
 import {getMessaging, type Message} from "firebase-admin/messaging";
@@ -271,6 +272,7 @@ export async function deliverWebPush(
       await delivery.update({state: "expired"});
       continue;
     }
+    const startedAt = Date.now();
     try {
       await send({
         token,
@@ -278,6 +280,7 @@ export async function deliverWebPush(
         webpush: {headers: {TTL: String(ttl)}},
       });
       await delivery.update({state: "sent"});
+      logTransportOutcome("push_delivery", "accepted", startedAt);
     } catch (error) {
       const code = (error as {code?: string}).code;
       if (
@@ -290,10 +293,12 @@ export async function deliverWebPush(
           }
           tx.update(delivery, {state: "expired"});
         });
+        logTransportOutcome("push_delivery", "expired", startedAt);
       } else {
         // FCM may have accepted the interrupted request. Avoid duplicates.
         // for the same device and leave the in-app notification available.
         await delivery.update({state: "unconfirmed"});
+        logTransportOutcome("push_delivery", "unconfirmed", startedAt);
       }
     }
   }
@@ -314,10 +319,11 @@ export const dispatchWebPush = onDocumentCreated(
     ) {
       return;
     }
-    if (event.data) {
-      await deliverWebPush(
-        event.data, (message) => getMessaging().send(message),
-      );
+    const notification = event.data;
+    if (notification) {
+      await monitorDelivery("push_delivery", () => deliverWebPush(
+        notification, (message) => getMessaging().send(message),
+      ));
     }
   },
 );
