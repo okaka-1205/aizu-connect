@@ -228,6 +228,7 @@ export function ActivityTab(props: {
                     {application.status === "confirmed" && (
                       <form
                         className="student-check-in"
+                        noValidate
                         onSubmit={(submitEvent) => {
                           submitEvent.preventDefault();
                           const code = checkInCodes[application.id] ?? "";
@@ -236,6 +237,9 @@ export function ActivityTab(props: {
                               "6桁の受付コードを入力してください。",
                             );
                             setCheckInErrorId(application.id);
+                            const input = submitEvent.currentTarget.querySelector("input");
+                            input?.focus({ preventScroll: true });
+                            input?.scrollIntoView({ block: "center" });
                             return;
                           }
                           setCheckingInId(application.id);
@@ -251,30 +255,35 @@ export function ActivityTab(props: {
                             .finally(() => setCheckingInId(null));
                         }}
                       >
-                        <input
-                          aria-label={`${application.eventTitle}の受付コード`}
-                          aria-invalid={
-                            checkInErrorId === application.id &&
-                            Boolean(checkInError)
-                          }
-                          aria-describedby={
-                            checkInErrorId === application.id && checkInError
-                              ? `check-in-error-${application.id}`
-                              : undefined
-                          }
-                          inputMode="numeric"
-                          pattern="[0-9]{6}"
-                          maxLength={6}
-                          placeholder="当日の6桁受付コード"
-                          value={checkInCodes[application.id] ?? ""}
-                          onChange={(changeEvent) =>
-                            setCheckInCodes((current) => ({
-                              ...current,
-                              [application.id]:
-                                changeEvent.target.value.replace(/\D/g, ""),
-                            }))
-                          }
-                        />
+                        <label className="check-in-code-field">
+                          <span>当日の6桁受付コード</span>
+                          <input
+                            aria-label={`${application.eventTitle}の受付コード`}
+                            aria-invalid={
+                              checkInErrorId === application.id &&
+                              Boolean(checkInError)
+                            }
+                            aria-describedby={
+                              checkInErrorId === application.id && checkInError
+                                ? `check-in-error-${application.id}`
+                                : undefined
+                            }
+                            inputMode="numeric"
+                            enterKeyHint="go"
+                            autoComplete="off"
+                            disabled={checkingInId === application.id}
+                            pattern="[0-9]{6}"
+                            maxLength={6}
+                            value={checkInCodes[application.id] ?? ""}
+                            onChange={(changeEvent) =>
+                              setCheckInCodes((current) => ({
+                                ...current,
+                                [application.id]:
+                                  changeEvent.target.value.normalize("NFKC").replace(/\D/g, ""),
+                              }))
+                            }
+                          />
+                        </label>
                         <button
                           type="submit"
                           disabled={checkingInId === application.id}
@@ -286,16 +295,16 @@ export function ActivityTab(props: {
                           )}
                           受付する
                         </button>
+                        {checkInError && checkInErrorId === application.id && (
+                          <p
+                            className="inline-error"
+                            role="alert"
+                            id={`check-in-error-${application.id}`}
+                          >
+                            {checkInError}
+                          </p>
+                        )}
                       </form>
-                    )}
-                    {checkInError && checkInErrorId === application.id && (
-                      <small
-                        className="inline-error"
-                        role="alert"
-                        id={`check-in-error-${application.id}`}
-                      >
-                        {checkInError}
-                      </small>
                     )}
                     {application.status === "attended" && canSubmitSurvey && (
                       <ActivitySurvey application={application} draft={surveyDrafts[application.id]} onChange={draft=>setSurveyDrafts(current=>({...current,[application.id]:draft}))}/>
