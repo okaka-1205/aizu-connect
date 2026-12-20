@@ -4,6 +4,7 @@ import {
   useEffectEvent,
   useLayoutEffect,
   useEffect,
+  useId,
   useState,
   type Dispatch,
   type SetStateAction,
@@ -413,6 +414,13 @@ export function QuestionnaireAnswer({
   const [answerDrafts, setAnswerDrafts] = useState<
     Record<string, Draft<Value[]>>
   >({});
+  const errorId = useId();
+  const [invalidQuestion, setInvalidQuestion] = useState<{
+    pollId: string;
+    index: number;
+  }>();
+  const invalidIndex =
+    invalidQuestion?.pollId === pollId ? invalidQuestion.index : -1;
   const answersReady = stored?.pollId === pollId;
   const storedAnswers = answersReady ? stored.answers : [];
   const answerRevision = answersReady ? stored.revision : null;
@@ -461,25 +469,32 @@ export function QuestionnaireAnswer({
     <div className="event-tool-stack">
       {answersReady && poll.eventTitle && (
         <form
+          className="questionnaire-answer-form"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
             if (busy || answerConflict || poll.deadline <= Date.now()) return;
-            const invalidIndex = poll.questions.findIndex((q, i) => {
+            const firstUnanswered = poll.questions.findIndex((q, i) => {
               const answer = answers[i];
               return q.kind === "text"
                 ? !String(answer ?? "").trim()
                 : !Array.isArray(answer) || answer.length === 0;
             });
-            if (invalidIndex >= 0) {
+            if (firstUnanswered >= 0) {
+              setInvalidQuestion({ pollId, index: firstUnanswered });
               setError(
-                `設問${invalidIndex + 1}「${poll.questions[invalidIndex]?.label}」に回答してください。`,
+                `設問${firstUnanswered + 1}「${poll.questions[firstUnanswered]?.label}」に回答してください。`,
               );
-              e.currentTarget
+              const field = e.currentTarget
                 .querySelectorAll("fieldset")
-                [invalidIndex]?.querySelector<HTMLElement>("input, textarea")
-                ?.focus();
+                [firstUnanswered]?.querySelector<HTMLElement>(
+                  "input, textarea",
+                );
+              field?.focus({ preventScroll: true });
+              field?.scrollIntoView({ block: "center" });
               return;
             }
+            setInvalidQuestion(undefined);
             void run(async () => {
               await scoped("pollRespond", {
                 revision: answerRevision,
@@ -535,7 +550,11 @@ export function QuestionnaireAnswer({
             </div>
           )}
           {poll.questions.map((q, i) => {
-            const update = (value: Value) =>
+            const update = (value: Value) => {
+              if (invalidIndex === i) {
+                setInvalidQuestion(undefined);
+                setError("");
+              }
               setAnswerDrafts((drafts) => ({
                 ...drafts,
                 [poll.id]: {
@@ -548,6 +567,7 @@ export function QuestionnaireAnswer({
                   ),
                 },
               }));
+            };
             const current = answers[i];
             return (
               <fieldset key={i} disabled={poll.deadline <= Date.now() || busy}>
@@ -557,6 +577,8 @@ export function QuestionnaireAnswer({
                 {q.kind === "text" ? (
                   <textarea
                     aria-label={q.label}
+                    aria-invalid={i === invalidIndex}
+                    aria-describedby={i === invalidIndex ? errorId : undefined}
                     required
                     maxLength={1000}
                     value={String(current ?? "")}
@@ -568,6 +590,10 @@ export function QuestionnaireAnswer({
                       <input
                         type={q.kind === "single" ? "radio" : "checkbox"}
                         name={poll.id + i}
+                        aria-invalid={i === invalidIndex}
+                        aria-describedby={
+                          i === invalidIndex ? errorId : undefined
+                        }
                         checked={
                           Array.isArray(current) && current.includes(option)
                         }
@@ -594,17 +620,25 @@ export function QuestionnaireAnswer({
               </fieldset>
             );
           })}
-          <button
-            type="submit"
-            disabled={busy || !!answerConflict || poll.deadline <= Date.now()}
-          >
-            回答を保存
-          </button>
+          <div className="questionnaire-answer-actions">
+            {notice && <p role="status">{notice}</p>}
+            {error && (
+              <p id={errorId} role="alert">
+                {error}
+              </p>
+            )}
+            <button
+              className="primary-action"
+              type="submit"
+              disabled={busy || !!answerConflict || poll.deadline <= Date.now()}
+            >
+              回答を保存
+            </button>
+          </div>
         </form>
       )}
 
-      {notice && <p role="status">{notice}</p>}
-      {error && <p role="alert">{error}</p>}
+      {!answersReady && error && <p role="alert">{error}</p>}
     </div>
   );
 }
