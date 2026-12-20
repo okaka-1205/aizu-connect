@@ -1138,7 +1138,13 @@ export function OrganizationDashboard({
               <div className="event-tool">
                 <h3>{selectedEvent.title}</h3>
                 <p>{selectedEvent.startAtLabel} · {selectedEvent.location}</p>
-                <p>参加確定 {applicantMetrics.confirmed}人 · 確認待ち {applicantMetrics.pending}人</p>
+                {applicantData.value && (
+                  <p>参加確定 {applicantMetrics.confirmed}人 · 確認待ち {applicantMetrics.pending}人</p>
+                )}
+                <ReadFeedback phase={applicantData.phase}
+                  loading={applicantData.value ? "参加人数を更新中です。" : "参加人数を読み込み中です。"}
+                  error="参加人数を取得できませんでした。"
+                  onRetry={applicantData.retry} />
                 <p>定員 {selectedEvent.capacity ?? "未設定"} · {selectedEvent.status === "published" ? "公開中" : "公開前・公開停止"}</p>
                 {selectedEvent.status === "published" && !relevantWorkload && <p role="status">回答状況を集計中です。</p>}
                 {!!relevantWorkload?.errors && <p role="alert">回答状況を取得できませんでした。 <button type="button" onClick={workload.retry}>再試行</button></p>}
