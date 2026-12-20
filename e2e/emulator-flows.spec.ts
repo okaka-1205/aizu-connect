@@ -2917,6 +2917,9 @@ test("student can open the planning dashboard and submit an event plan", async (
       document.documentElement.dataset.testVisibility = value;
       document.dispatchEvent(new Event("visibilitychange"));
     }, visibility);
+    await changeVisibility("visible");
+    await page.clock.fastForward(60_000);
+    expect(firstPageCalls).toBe(1);
     await changeVisibility("hidden");
     await page.clock.fastForward(60_000);
     await page.clock.fastForward(60_000);
@@ -2946,11 +2949,13 @@ test("student can open the planning dashboard and submit an event plan", async (
       `});
     });
     let retry = false;
+    const requested: string[][] = [];
     const deadline = Date.now() + 86_400_000;
     await page.route("**/eventQuestionnaires", async route => {
       if (route.request().method() !== "POST") return route.continue();
       const data = route.request().postDataJSON().data;
       if (data.action !== "pendingPolls") return route.continue();
+      requested.push(data.eventIds);
       const second = data.eventIds.includes("example-event-30");
       if (second && !retry) {
         return route.fulfill({status:503,json:{error:{status:"UNAVAILABLE",message:"ページ取得失敗"}}});
@@ -2972,6 +2977,13 @@ test("student can open the planning dashboard and submit an event plan", async (
     await region.getByRole("button", {name:"再試行"}).click();
     await expect(region.getByRole("status")).toHaveCount(0);
     await expect(region.getByRole("button", {name:/の回答先/})).toHaveText([/追加の回答先/, /取得済みの回答先/]);
+    expect(requested.map(ids => ids.length)).toEqual([30, 1, 1]);
+    expect(requested[1]).toEqual(requested[2]);
+    const nav = page.getByRole("navigation", {name:"メインナビゲーション"});
+    await nav.getByRole("button", {name:"探す", exact:true}).click();
+    await nav.getByRole("button", {name:"ホーム", exact:true}).click();
+    await expect(first).toBeEnabled();
+    expect(requested).toHaveLength(3);
   });
 
   test("organization can complete participant management and reporting flows", async ({
