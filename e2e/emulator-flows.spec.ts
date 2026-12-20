@@ -659,7 +659,7 @@ test.describe("emulator-backed role flows", () => {
     await logout();
     await login(page, studentEmail(testInfo.project.name), password, null);
     await page.reload();
-    const changedTask = page.getByRole("button", {name: title + " · 開催変更に回答"});
+    const changedTask = page.getByRole("button", {name: new RegExp("^" + escapeRegExp(title + " · 開催変更に回答"))});
     await expect(changedTask).toBeVisible();
     await changedTask.click();
     await expect(row.getByText(changed)).toBeVisible();
@@ -708,6 +708,79 @@ test.describe("emulator-backed role flows", () => {
         .toHaveAttribute("aria-pressed","true");
     } finally {
       await Promise.all(ids.map(id => deleteFirestoreDocument(`events/${id}`)));
+    }
+  });
+
+  test("#229 puts open deadlines and the next application before notification help", async ({page}, testInfo) => {
+    const suffix = projectSuffix(testInfo.project.name);
+    const studentId = `student-e2e-${suffix}`;
+    const eventId = `home-priority-${suffix}`;
+    const title = "開催中のホーム優先確認";
+    const confirmedApp = `eventApplications/${eventId}_${studentId}`;
+    const clock = Date.now();
+    const stamp = (offset: number) => ({timestampValue: new Date(clock + offset).toISOString()});
+    await writeFirestoreDocument(confirmedApp, {
+      studentId: {stringValue: studentId}, eventId: {stringValue: eventId},
+      eventTitle: {stringValue: title}, organizationId: {stringValue: `org-e2e-${suffix}`},
+      studentName: {stringValue: "テスト学生"}, organizationName: {stringValue: "テスト主催者"},
+      status: {stringValue: "confirmed"}, createdAt: stamp(0),
+      eventStartAt: stamp(-2 * 3_600_000), eventEndAt: stamp(3_600_000),
+    });
+    try {
+      await page.route("**/eventQuestionnaires", route => {
+        if (route.request().method() !== "POST" ||
+          route.request().postDataJSON().data.action !== "pendingPolls") return route.continue();
+        return route.fulfill({json:{result:[
+          {id:"long", eventId, eventTitle:title, title:"後の締切", deadline:clock + 240_000},
+          {id:"expired", eventId, eventTitle:title, title:"締切済み", deadline:clock - 60_000},
+          {id:"soon", eventId, eventTitle:title, title:"先の締切", deadline:clock + 120_000},
+        ]}});
+      });
+      await page.addInitScript(() => {
+        if ("Notification" in window) Object.defineProperty(Notification, "permission", {get: () => "default"});
+      });
+      await page.setViewportSize({width: 390, height: 760});
+      await login(page, studentEmail(testInfo.project.name));
+      const tasks = page.getByRole("region", {name: "対応が必要なイベント"});
+      const next = page.getByRole("region", {name: "次の参加予定"});
+      await expect(tasks.getByRole("button", {name: /の締切/})).toHaveText([/先の締切/, /後の締切/]);
+      await expect(tasks.getByText(/締切済み/)).toHaveCount(0);
+      await expect(next.getByText("開催中", {exact:true})).toBeVisible();
+      await expect(next.getByText(title, {exact:true})).toBeVisible();
+      const firstThree = await page.locator(".home-page").evaluate(home =>
+        [...home.children].slice(0, 3).map(child => child.getAttribute("aria-label") ?? child.textContent?.trim()),
+      );
+      expect(firstThree).toEqual(["対応が必要なイベント", "次の参加予定", expect.stringContaining("イベント・活動・地域を探す")]);
+      await expect(page.getByRole("region", {name:"通知の使い方"})).toBeVisible();
+      await next.getByRole("button", {name: /活動を見る/}).click();
+      await expect(page.locator(".application-item").filter({hasText:title})).toBeVisible();
+    } finally {
+      await deleteFirestoreDocument(confirmedApp);
+    }
+  });
+
+  test("#235 opens the appropriate management section from the organizer guide", async ({page}, testInfo) => {
+    await login(page, organizationEmail(testInfo.project.name));
+    const title = `E2E 追加募集イベント ${projectVariant(testInfo.project.name)}`;
+    const guide = page.getByText("はじめてのイベント運営", {exact: true});
+    for (const [button, section] of [
+      ["募集用リンクとQRを開く", "概要"],
+      ["追加アンケートを作成する", "回答"],
+      ["対象別のお知らせ・問い合わせを開く", "連絡"],
+      ["当日の受付を開く", "受付"],
+      ["活動報告を作成する", "活動報告"],
+    ]) {
+      await guide.click();
+      if (section === "連絡") {
+        await expect(page.getByText(/送信前にイベント名・送信先・人数/)).toBeVisible();
+      }
+      await page.getByRole("button", {name: button, exact: true}).click();
+      await page.getByRole("button", {name: new RegExp("^" + escapeRegExp(title))}).click();
+      const management = page.getByRole("navigation", {name: "イベント管理"});
+      await expect(management.getByRole("button", {name: section, exact: true}))
+        .toHaveAttribute("aria-pressed", "true");
+      await page.getByRole("button", {name: "イベントを変更", exact: true}).click();
+      await page.getByRole("button", {name: "団体ホーム", exact: true}).click();
     }
   });
 
@@ -1485,7 +1558,14 @@ test.describe("emulator-backed role flows", () => {
   });
 
   test("#234 retries an older inquiry page without removing the current messages or reply draft", async ({page}, testInfo) => {
-    const eventId = `event-e2e-open-${projectSuffix(testInfo.project.name)}`;
+    const suffix = projectSuffix(testInfo.project.name);
+    const eventId = `inquiry-history-${suffix}-${testInfo.retry}`;
+    const {fields} = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
+    await writeFirestoreDocument(`events/${eventId}`, {
+      ...fields,
+      title: {stringValue: "問い合わせ履歴の再試行"},
+      applicantCount: {integerValue: "0"},
+    });
     const waiting = Promise.withResolvers<void>();
     let first = true;
     await page.route("**/eventContact", async route => {
@@ -1524,6 +1604,7 @@ test.describe("emulator-backed role flows", () => {
       await expect(draft).toHaveValue("返信の下書き");
     } finally {
       waiting.resolve();
+      await deleteFirestoreDocument(`events/${eventId}`);
     }
   });
 
@@ -3172,12 +3253,13 @@ test("student can open the planning dashboard and submit an event plan", async (
       const original = "export const subscribeStudentApplications =";
       expect(source).toContain(original);
       await route.fulfill({response,body:source.replace(original,"const subscribeRealApplications =") + `
-        export const subscribeStudentApplications = (uid, onValue, onError, limit, onHasMore) =>
+        export const subscribeStudentApplications = (uid, onValue, onError, limit, onHasMore, onCache) =>
           subscribeRealApplications(uid, (apps) => {
             onValue(Array.from({length:31}, (_, i) => ({
               ...apps[0], id:"example-app-" + i, eventId:"example-event-" + i, status:"confirmed",
+              latestChangeImportant:false,
             })));
-          }, onError, limit, onHasMore);
+          }, onError, limit, onHasMore, onCache);
       `});
     });
     let retry = false;

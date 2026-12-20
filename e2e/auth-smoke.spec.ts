@@ -163,3 +163,41 @@ test.describe("auth entry", () => {
     }
   });
 });
+
+const iphoneSafari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1";
+const androidChrome = "Mozilla/5.0 (Linux; Android 15; Pixel 7) AppleWebKit/537.36 Chrome/141.0.0.0 Mobile Safari/537.36";
+
+for (const [device, agent, instructions] of [
+  ["iPhone Safari", iphoneSafari, /Safariの共有メニュー/],
+  ["Android Chrome", androidChrome, /Chromeのその他メニュー/],
+  ["LINE", iphoneSafari + " Line/15.12.0", /LINEのメニューから外部ブラウザー/],
+  ["desktop", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) Safari/604.1", /ブラウザーのお気に入り/],
+] as const) {
+  test(`#225 shows the ${device} guide without losing the recruitment link`, async ({page}) => {
+    await page.addInitScript(userAgent => {
+      Object.defineProperty(navigator, "userAgent", {get: () => userAgent});
+      Object.defineProperty(navigator, "maxTouchPoints", {get: () => 0});
+    }, agent);
+    await page.setViewportSize({width: 390, height: 740});
+    await page.goto("/?join=recruitment-test");
+    const guide = page.getByText("ホーム画面に追加する方法", {exact:true});
+    await expect(guide).toBeVisible();
+    await guide.click();
+    await expect(page.getByText(instructions)).toBeVisible();
+    if (device === "iPhone Safari" || device === "Android Chrome") {
+      await expect(page.getByRole("link", {name: "トップページを別タブで開く"})).toHaveAttribute("href", "/");
+    }
+    await guide.click();
+    await expect(page.getByText(instructions)).toBeHidden();
+    await page.getByRole("button", {name: "ログイン", exact:true}).click();
+    await expect(page.getByText(/ログイン後に募集内容を確認し/)).toBeVisible();
+    await expect(page).toHaveURL(/\?join=recruitment-test$/);
+  });
+}
+
+test("#225 recognizes iPhone launched from its home-screen icon", async ({page}) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "standalone", {get: () => true}));
+  await page.goto("/");
+  await page.getByText("ホーム画面に追加する方法", {exact:true}).click();
+  await expect(page.getByText(/ホーム画面のアイコンから起動しています/)).toBeVisible();
+});

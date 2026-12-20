@@ -1527,8 +1527,8 @@ function App() {
               pendingPollError: pollTaskErrors > 0,
               onRetryPolls: retryPollTasks,
               onOpenPoll: openPoll,
-              onOpenEventChange: (eventId: string) => {
-                setFocusedApplication(applications.find(app => app.eventId === eventId) ?? null);
+              onOpenApplication: (application: EventApplication) => {
+                setFocusedApplication(application);
                 setActiveTab("activity");
               },
               showNotificationGuide: Boolean(activeStudentUid && dismissedPushGuide !== activeStudentUid &&
@@ -1663,8 +1663,10 @@ function App() {
                   focusedApplication ? {application: focusedApplication} :
                   arrival?.application.id === consumedEntry ? null : arrival,
                 onArrivalFocused: (id: string) => {
-                  consumeArrival();
-                  void markOpened(arrival?.notificationId);
+                  if (arrival?.application.id === id) {
+                    consumeArrival();
+                    void markOpened(arrival.notificationId);
+                  }
                   setFocusedApplication(current => current?.id === id ? null : current);
                   if (submittedApplication?.id === id) setFocusSubmitted(undefined);
                 },

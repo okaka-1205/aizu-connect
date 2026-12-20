@@ -61,7 +61,7 @@ export function HomeTab(props: {
   notificationGuideMessage?: string;
   onOpenNotificationSettings?: () => void;
   onOpenPoll?: (eventId: string, pollId?: string) => void;
-  onOpenEventChange?: (eventId: string) => void;
+  onOpenApplication: (application: EventApplication) => void;
   showNotificationGuide?: boolean;
   onDismissNotificationGuide?: () => void;
   applications: EventApplication[];
@@ -99,16 +99,51 @@ export function HomeTab(props: {
   } = props;
   const otherEvents = events.filter((event) => event.id !== recommendedEvent?.id);
   const recentEvents = otherEvents;
-  const changes = applications.filter((app) => app.latestChangeImportant && !app.changeResponse &&
-    ["pending", "waitlisted", "confirmed"].includes(app.status) && (app.eventStartAt?.toMillis() ?? 0) > Date.now());
-  const now = Date.now();
-  const polls = (props.pendingPolls ?? []).filter((poll) => poll.deadline > now);
-  const [visiblePolls, setVisiblePolls] = useState(8);
-  const upcomingApplication = applications.filter(app =>
-    ["pending", "confirmed"].includes(app.status) && (app.eventStartAt?.toMillis() ?? 0) >= now,
-  ).sort((a, b) => a.eventStartAt!.toMillis() - b.eventStartAt!.toMillis())[0];
-  return (
-    <section className="tab-page home-page">
+  const [now, setNow] = useState(Date.now);
+  const [visibleTasks, setVisibleTasks] = useState(8);
+  const tasks = [
+    ...applications.flatMap((app) => {
+      const deadline = app.eventStartAt?.toMillis() ?? 0;
+      if (deadline <= now || !app.latestChangeImportant || app.changeResponse ||
+        !["pending", "waitlisted", "confirmed"].includes(app.status)) return [];
+      return [{
+        id: `change:${app.id}`, deadline,
+        label: `${app.eventTitle} · 開催変更に回答`,
+        open: () => props.onOpenApplication(app),
+      }];
+    }),
+    ...(props.pendingPolls ?? []).filter(poll => poll.deadline > now).map(poll => ({
+      id: `poll:${poll.eventId}:${poll.id}`, deadline: poll.deadline,
+      label: `${poll.eventTitle} · ${poll.title}`,
+      open: () => props.onOpenPoll?.(poll.eventId, poll.id),
+    })),
+  ].sort((a, b) => a.deadline - b.deadline);
+
+  const upcoming = applications.flatMap(app => {
+    const start = app.eventStartAt?.toMillis();
+    if (start === undefined || !["pending", "confirmed"].includes(app.status)) return [];
+    const end = Math.max(start, app.eventEndAt?.toMillis() ?? start + 12 * 3600_000);
+    if (start <= now && (app.status !== "confirmed" || end <= now)) return [];
+    return [{ app, start, end }];
+  }).sort((a, b) => a.start - b.start)[0];
+  const nextRefresh = Math.min(
+    tasks[0]?.deadline ?? Infinity,
+    upcoming ? (upcoming.start > now ? upcoming.start : upcoming.end) : Infinity,
+  );
+  useEffect(() => {
+    const update = () => setNow(Date.now());
+    const timer = Number.isFinite(nextRefresh)
+      ? window.setTimeout(update, Math.max(0, Math.min(nextRefresh - Date.now(), 2_147_483_647)))
+      : undefined;
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [nextRefresh, now]);
+
+  const searchTools = (
+    <>
       <button
         className="search-launch"
         type="button"
@@ -136,6 +171,42 @@ export function HomeTab(props: {
           </button>
         ))}
       </div>
+    </>
+  );
+  const showTasks = tasks.length > 0 || props.pendingPollError || props.onLoadMorePollEvents;
+  return (
+    <section className="tab-page home-page">
+      {!showTasks && !upcoming && searchTools}
+      {showTasks && (
+        <section className="event-tool" aria-label="対応が必要なイベント">
+          <h2>対応が必要なイベント</h2>
+          {tasks.slice(0, visibleTasks).map(task => (
+            <button key={task.id} type="button" onClick={task.open}>
+              {task.label} · {taskDeadline.format(task.deadline)}まで
+            </button>
+          ))}
+          {props.pendingPollError && <p role="status">一部の参加先の未回答を取得できませんでした。 <button type="button" onClick={props.onRetryPolls}>再試行</button></p>}
+          {props.onLoadMorePollEvents && <button type="button" onClick={props.onLoadMorePollEvents}>他の参加先の未回答を探す</button>}
+          {tasks.length > visibleTasks && <button type="button" onClick={() => setVisibleTasks(n => n + 8)}>対応をもっと見る（残り{tasks.length - visibleTasks}件）</button>}
+        </section>
+      )}
+      {upcoming && (
+        <section className="upcoming-banner" aria-label="次の参加予定">
+          <div className="upcoming-banner-icon">
+            <CalendarClock size={19} />
+          </div>
+          <div>
+            <p className="eyebrow">{upcoming.start <= now ? "開催中" : "次の参加予定"}</p>
+            <strong>{upcoming.app.eventTitle}</strong>
+            <span>{taskDeadline.format(upcoming.start)}</span>
+            <span>{upcoming.app.status === "confirmed" ? "参加確定" : "主催者が申請を確認しています。"}</span>
+          </div>
+          <button type="button" onClick={() => props.onOpenApplication(upcoming.app)}>
+            活動を見る <ChevronRight size={15} />
+          </button>
+        </section>
+      )}
+      {(showTasks || upcoming) && searchTools}
       {props.showNotificationGuide && (
         <section className="event-tool" aria-label="通知の使い方">
           <strong>参加先からの連絡を受け取る</strong>
@@ -144,45 +215,6 @@ export function HomeTab(props: {
             <button type="button" onClick={props.onOpenNotificationSettings}>プロフィールの設定へ</button>
             <button type="button" onClick={props.onDismissNotificationGuide}>あとで設定</button>
           </div>
-        </section>
-      )}
-      {(changes.length > 0 || polls.length > 0 || props.pendingPollError || props.onLoadMorePollEvents) && (
-        <section className="event-tool" aria-label="対応が必要なイベント">
-          <h2>対応が必要なイベント</h2>
-          {changes.map((app) => (
-            <button key={app.id} type="button" onClick={() => props.onOpenEventChange?.(app.eventId)}>
-              {app.eventTitle} · 開催変更に回答
-            </button>
-          ))}
-          {props.pendingPollError && <p role="status">一部の参加先の未回答を取得できませんでした。 <button type="button" onClick={props.onRetryPolls}>再試行</button></p>}
-          {polls.slice(0, visiblePolls).map((poll) => (
-            <button key={`${poll.eventId}:${poll.id}`} type="button"
-              onClick={() => props.onOpenPoll?.(poll.eventId, poll.id)}>
-              {poll.eventTitle} · {poll.title} · {taskDeadline.format(poll.deadline)}まで
-            </button>
-          ))}
-          {props.onLoadMorePollEvents && <button type="button" onClick={props.onLoadMorePollEvents}>他の参加先の未回答を探す</button>}
-          {polls.length > visiblePolls && <button type="button" onClick={() => setVisiblePolls(n => n + 8)}>未回答をもっと見る（残り{polls.length - visiblePolls}件）</button>}
-        </section>
-      )}
-      {upcomingApplication && (
-        <section className="upcoming-banner">
-          <div className="upcoming-banner-icon">
-            <CalendarClock size={19} />
-          </div>
-          <div>
-            <p className="eyebrow">申請状況</p>
-            <strong>{upcomingApplication.eventTitle}</strong>
-            <span>{taskDeadline.format(upcomingApplication.eventStartAt!.toMillis())}</span>
-            <span>
-              {upcomingApplication.status === "confirmed"
-                ? "参加確定。開催前に詳細を確認しましょう。"
-                : "主催者が申請を確認しています。"}
-            </span>
-          </div>
-          <button type="button" onClick={() => setActiveTab("activity")}>
-            活動を見る <ChevronRight size={15} />
-          </button>
         </section>
       )}
       {events.length === 0 ? (
