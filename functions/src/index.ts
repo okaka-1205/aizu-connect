@@ -13,12 +13,14 @@ import {
 } from "./applicationLogic";
 import {db} from "./lib/firebaseAdmin";
 import {hasRequiredCommerceDisclosure} from "./lib/eventValidation";
+import {monitorEventCallable} from "./lib/eventOperationLog";
 import {requiredDocumentId} from "./lib/callableValidation";
 import {deletionLockRef, isLiveResource} from "./services/resourceLifecycle";
 import {hasStaffRole} from "./services/eventStaff";
 import {readWaitingApplications} from "./services/applicationCapacity";
 
 export {healthCheck} from "./http/healthCheck";
+export {monitorEventDeliveryBacklog} from "./scheduled/eventDeliveryBacklog";
 export {reportClientError} from "./callables/reportClientError";
 export {getAdminDashboardMetrics} from "./callables/adminDashboardMetrics";
 
@@ -290,7 +292,7 @@ export const saveEventPlan = onCall(
 
 export const submitApplication = onCall(
   {enforceAppCheck: enforceCallableAppCheck},
-  async (request) => {
+  monitorEventCallable("application_submit", async (request) => {
     const userId = request.auth?.uid;
     const eventId = request.data?.eventId;
     const participantMessage = String(
@@ -644,7 +646,7 @@ export const submitApplication = onCall(
 
     return editing ? {applicationId, status: "updated"} :
       {applicationId, status: applicationStatus, waitlistPosition};
-  },
+  }),
 );
 
 export const createEventChatRoom = onDocumentCreated(
@@ -868,7 +870,7 @@ export const manageChatMessage = onCall(
 
 export const checkInToEvent = onCall(
   {enforceAppCheck: enforceCallableAppCheck},
-  async (request) => {
+  monitorEventCallable("check_in", async (request) => {
     const userId = request.auth?.uid;
     const eventId = request.data?.eventId;
     const code = String(request.data?.code ?? "").trim();
@@ -999,7 +1001,7 @@ export const checkInToEvent = onCall(
       throw new HttpsError("permission-denied", "Check-in code is incorrect.");
     }
     return {status: "attended"};
-  },
+  }),
 );
 
 export {
@@ -1021,4 +1023,7 @@ export {
   updateEventParticipants,
 } from "./callables/eventStaff";
 
+export {listEventDeliveryHistory} from "./callables/eventDeliveryHistory";
 export {manageQuestionTemplates} from "./callables/questionTemplates";
+
+export {getOrganizerEventCounts} from "./callables/organizerEventCounts";

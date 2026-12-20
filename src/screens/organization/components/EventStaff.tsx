@@ -15,6 +15,7 @@ import { getFirebaseErrorMessage } from "../../../lib/appLogic";
 import { timestampMillis } from "../../../lib/eventUtils";
 import type { EventApplication } from "../../../types/domain";
 import { applicationStatusLabel } from "../../shared/applicationStatus";
+import { EventDeliveryHistory } from "../../shared/EventDeliveryHistory";
 import { EventContactButton } from "../../shared/EventContacts";
 import "../../../styles/event-tools.css";
 
@@ -261,6 +262,7 @@ export function StaffAssignments({
                 manager
                 label="お知らせ・問い合わせ"
               />
+              <EventDeliveryHistory key={member.eventId} eventId={member.eventId}/>
             </div>
           ) : (
             <div className="event-tool-stack">

@@ -1,6 +1,8 @@
 import { collection, onSnapshot, query, where } from "firebase/firestore";
-import { useEffect, useState } from "react";
-import { db } from "../../../lib/firebase";
+import { useCallback, useEffect, useState } from "react";
+import { httpsCallable } from "firebase/functions";
+import { db, functions } from "../../../lib/firebase";
+import { useLiveRead } from "../../../hooks/useLiveRead";
 import { timestampMillis } from "../../../lib/eventUtils";
 import type { EventApplication } from "../../../types/domain";
 
@@ -45,33 +47,58 @@ export function usePendingApplications(uid: string) {
 // A single authoritative snapshot drives search, full selection, counts and CSV.
 // Page only the rendered list so that changing pages cannot alter the totals.
 export function useEventApplicants(uid: string, eventId: string | null) {
-  const [state, setState] = useState<Load<EventApplication[]>>();
-  const scope = JSON.stringify([uid, eventId]);
-  useEffect(() => {
-    setState(undefined);
-    if (!eventId) return;
+  const listen = useCallback((
+    onValue: (value: EventApplication[]) => void, onError: () => void, onCache: () => void,
+  ) => {
+    if (!eventId) return () => {};
     return onSnapshot(
-      query(
-        collection(db, "eventApplications"),
-        where("organizationId", "==", uid),
-        where("eventId", "==", eventId),
-      ),
+      query(collection(db, "eventApplications"),
+        where("organizationId", "==", uid), where("eventId", "==", eventId)),
       { includeMetadataChanges: true },
-      (snapshot) => {
+      snapshot => {
         if (snapshot.metadata.fromCache) {
-          setState(undefined);
+          onCache();
           return;
         }
-        const value = snapshot.docs.map(
-          (doc) => ({ ...doc.data(), id: doc.id }) as EventApplication,
-        );
-        value.sort(
-          (a, b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt),
-        );
-        setState({ scope, value });
+        const items = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as EventApplication));
+        items.sort((a, b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt));
+        onValue(items);
       },
-      () => setState({ scope, value: "error" }),
+      onError,
     );
-  }, [eventId, scope, uid]);
-  return state?.scope === scope ? state.value : undefined;
+  }, [eventId, uid]);
+  return useLiveRead(eventId ? JSON.stringify([uid, eventId]) : null, listen);
+}
+
+type EventCounts = { id: string; confirmed: number; pending: number };
+
+export function useOrganizerEventCounts(uid: string, eventIds: string[]) {
+  const scope = JSON.stringify(eventIds);
+  const [state, setState] = useState<Load<EventCounts[]>>();
+  const ownerScope = JSON.stringify([uid, scope]);
+  useEffect(() => {
+    const events = JSON.parse(scope) as string[];
+    if (!events.length) return;
+    let current = true;
+    let loading = false;
+    const request = httpsCallable<{ eventIds: string[] }, EventCounts[]>(
+      functions, "getOrganizerEventCounts",
+    );
+    const refresh = () => {
+      if (document.hidden || loading) return;
+      loading = true;
+      void request({ eventIds: events }).then(({data}) => {
+        if (current) setState({scope: ownerScope, value: data});
+      }).catch(() => {
+        if (current) setState({scope: ownerScope, value: "error"});
+      }).finally(() => { loading = false; });
+    };
+    refresh();
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      current = false;
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [ownerScope, scope]);
+  return state?.scope === ownerScope ? state.value : undefined;
 }

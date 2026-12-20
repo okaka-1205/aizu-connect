@@ -15,6 +15,7 @@ import "../../styles/application-forms.css";
 import { createPortal } from "react-dom";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Field } from "../../components/Field";
+import { useStudentDialogViewport } from "../../hooks/useStudentDialogViewport";
 import { useDialogAccessibility } from "../../hooks/useDialogAccessibility";
 import type {
   AizuEvent,
@@ -25,6 +26,7 @@ import type {
 
 export function ApplicationDialog({
   event,
+  applicantName,
   isSubmitting,
   onClose,
   onSubmit,
@@ -32,12 +34,15 @@ export function ApplicationDialog({
   error,
 }: {
   event: AizuEvent;
+  applicantName?: string;
   isSubmitting: boolean;
   editing?: EventApplication;
   error: string;
   onClose: () => void;
   onSubmit: (details: ApplicationDetails) => void;
 }) {
+  const backdrop = useStudentDialogViewport();
+  const [stepError, setStepError] = useState("");
   const [applicationStep, setApplicationStep] = useState<1 | 2 | 3>(1);
   const [participantMessage, setParticipantMessage] = useState(editing?.participantMessage ?? "");
   const [accessibilityNeeds, setAccessibilityNeeds] = useState(editing?.accessibilityNeeds ?? "");
@@ -53,6 +58,9 @@ export function ApplicationDialog({
   const [reviewedRevision, setReviewedRevision] = useState(event.revision ?? 0);
   const [reviewedQuestions, setReviewedQuestions] = useState(event.applicationQuestions ?? []);
   const simple = isSimpleApplication(event);
+  const hasQuestions = (event.applicationQuestions?.length ?? 0) > 0;
+  const steps: (1 | 2 | 3)[] = hasQuestions ? [1, 2, 3] : [1, 3];
+  const stepIndex = steps.indexOf(applicationStep);
   const closed = applicationClosed(event);
   const changed = reviewedRevision !== (event.revision ?? 0);
   const reviewChanges = () => {
@@ -129,7 +137,7 @@ export function ApplicationDialog({
       ) ?? null,
   );
   const moveToStep = (step: 1 | 2 | 3) => {
-    if (step > applicationStep + 1 || isSubmitting) return;
+    if (steps.indexOf(step) > stepIndex + 1 || step === applicationStep || isSubmitting) return;
     if (step > applicationStep) {
       const section = dialogRef.current?.querySelector<HTMLElement>(
         `[data-application-step="${applicationStep}"]`,
@@ -138,13 +146,21 @@ export function ApplicationDialog({
         HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
       >("input:invalid, textarea:invalid, select:invalid");
       if (invalid) {
+        setStepError("未入力の項目を確認してください。");
+        invalid.focus({ preventScroll: true });
+        invalid.scrollIntoView({ block: "center" });
         invalid.reportValidity();
-        invalid.focus();
         return;
       }
     }
+    setStepError("");
     setApplicationStep(step);
-    dialogRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    window.requestAnimationFrame(() => {
+      const dialog = dialogRef.current;
+      dialog?.scrollTo({ top: 0 });
+      dialog?.querySelector<HTMLElement>(`[data-application-step="${step}"]`)
+        ?.focus({ preventScroll: true });
+    });
   };
 
   const contactFields = (<>
@@ -183,7 +199,8 @@ export function ApplicationDialog({
   return createPortal(
     <>
       <div
-        className="report-backdrop"
+        ref={backdrop}
+        className="report-backdrop student-task-backdrop"
         role="presentation"
         onClick={requestClose}
       >
@@ -195,12 +212,13 @@ export function ApplicationDialog({
           aria-labelledby="application-dialog-title"
           tabIndex={-1}
           noValidate
+          onChange={() => { if (stepError) setStepError(""); }}
           onClick={(clickEvent) => clickEvent.stopPropagation()}
           onSubmit={(submitEvent) => {
             submitEvent.preventDefault();
             if (closed || changed || isSubmitting) return;
             if (!simple && applicationStep !== 3) {
-              moveToStep((applicationStep + 1) as 2 | 3);
+              moveToStep(steps[stepIndex + 1] ?? 3);
               return;
             }
             if (
@@ -248,7 +266,7 @@ export function ApplicationDialog({
             <p className="application-policy">変更・削除された設問や以前の選択肢を確認できない回答は自動入力しません。旧回答は変更前の記録として主催者が確認できます。現在の設問に改めて回答してください。</p>}
           {changed && <div role="alert" className="application-policy">募集内容が変更されました。最新の設問と回答をご確認ください。<button type="button" onClick={reviewChanges}>最新の募集を確認する</button></div>}
           {!simple && <nav className="application-progress" aria-label="参加申請の手順">
-            {([1, 2, 3] as const).map((step) => (
+            {steps.map((step, index) => (
               <button
                 key={step}
                 type="button"
@@ -262,15 +280,16 @@ export function ApplicationDialog({
                 aria-current={applicationStep === step ? "step" : undefined}
                 onClick={() => moveToStep(step)}
               >
-                <span>{step}</span>
+                <span>{index + 1}</span>
                 {step === 1 ? "内容" : step === 2 ? "回答" : "確認"}
               </button>
             ))}
           </nav>}
 
-          <section data-application-step="1" hidden={!simple && applicationStep !== 1}>
+          <section data-application-step="1" aria-label="募集内容" tabIndex={-1} hidden={!simple && applicationStep !== 1}>
             <div className="application-event-summary">
               <strong>{event.title}</strong>
+              {!!applicantName && <span>{applicantName} のプロフィールで申請します。</span>}
               <span>
                 <CalendarDays size={14} />
                 {event.startAtLabel}
@@ -323,10 +342,17 @@ export function ApplicationDialog({
                 </p>
               </div>
             )}
-            {!simple && messageField}
+            {!simple && hasQuestions && messageField}
+            {!simple && !hasQuestions && (
+              <details className="application-optional" open={editing ? true : undefined}>
+                <summary>メッセージ・配慮事項・緊急連絡先（任意）</summary>
+                {messageField}
+                {contactFields}
+              </details>
+            )}
           </section>
 
-          <section data-application-step="2" hidden={!simple && applicationStep !== 2}>
+          {(simple || hasQuestions) && <section data-application-step="2" aria-label="追加設問" tabIndex={-1} hidden={!simple && applicationStep !== 2}>
             {(event.applicationQuestions ?? []).map((question) => (
               <Field key={question.id} label={question.label}>
                 {question.type === "textarea" ? (
@@ -393,12 +419,16 @@ export function ApplicationDialog({
               {contactFields}
             </details> : <>              {contactFields}
 </>}
-          </section>
+          </section>}
 
-          <section data-application-step="3" hidden={!simple && applicationStep !== 3}>
+          <section data-application-step="3" aria-label="送信前の確認" tabIndex={-1} hidden={!simple && applicationStep !== 3}>
             {!simple && <div className="application-review-summary">
               <strong>送信前の確認</strong>
               <span>イベント：{event.title}</span>
+              {event.feeType === "有料" && <span>
+                参加費：{Number(event.feeAmount ?? 0).toLocaleString("ja-JP")}円（税込）
+                ／追加費用：{event.additionalFees || "なし"}
+              </span>}
               <span>
                 主催者へのメッセージ：{participantMessage.trim() || "なし"}
               </span>
@@ -459,6 +489,7 @@ export function ApplicationDialog({
           {closed && <p className="form-hint-error" role="status">申込・訂正の受付を終了しました。</p>}
           {error && <p className="form-hint-error" role="alert">{error}</p>}
           <div className="report-dialog-actions application-dialog-actions">
+            {stepError && <p className="form-hint-error application-step-error" role="alert">{stepError}</p>}
             {applicationStep === 1 ? (
               <button
                 className="text-button"
@@ -471,7 +502,7 @@ export function ApplicationDialog({
               <button
                 className="text-button"
                 type="button"
-                onClick={() => moveToStep((applicationStep - 1) as 1 | 2)}
+                onClick={() => moveToStep(steps[stepIndex - 1] ?? 1)}
               >
                 <ChevronLeft size={16} />
                 戻る
@@ -481,7 +512,7 @@ export function ApplicationDialog({
               <button
                 className="primary-action"
                 type="button"
-                onClick={() => moveToStep((applicationStep + 1) as 2 | 3)}
+                onClick={() => moveToStep(steps[stepIndex + 1] ?? 3)}
               >
                 次へ
                 <ChevronRight size={16} />

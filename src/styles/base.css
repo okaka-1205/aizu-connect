@@ -2043,3 +2043,19 @@ kbd {
   color: var(--brand);
   box-shadow: 0 3px 10px rgba(37, 99, 235, 0.09);
 }
+
+.read-feedback > p:empty {
+  margin: 0;
+}
+.read-feedback > p[role="alert"] {
+  color: var(--danger);
+}
+.read-feedback > button {
+  min-height: 44px;
+}
+.read-feedback:has(> p:empty:only-child) {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+}

@@ -65,6 +65,30 @@ const check = async (label, fn) => {
   passed++;
   console.log(`PASS ${label}`);
 };
+async function captureOperationLogs(run) {
+  const entries = [];
+  const streams = [process.stdout, process.stderr];
+  const writes = streams.map(stream => stream.write);
+  for (const [index, stream] of streams.entries()) {
+    stream.write = function (chunk, ...args) {
+      for (const line of String(chunk).split("\n")) {
+        try {
+          const value = JSON.parse(line);
+          if (typeof value?.telemetry === "string") entries.push(value);
+        } catch {
+          // Other test output is not structured logging.
+        }
+      }
+      return writes[index].call(this, chunk, ...args);
+    };
+  }
+  try {
+    await run();
+    return entries;
+  } finally {
+    for (const [index, stream] of streams.entries()) stream.write = writes[index];
+  }
+}
 const user = (uid, role = "student") =>
   db.doc(`users/${uid}`).set({
     uid,
@@ -1249,6 +1273,102 @@ try {
       2,
     );
   });
+  await check("#231 counts same-name event rounds and excludes other owners", async () => {
+    const first = "counts-round-1";
+    const second = "counts-round-2";
+    const outsider = "counts-foreign";
+    await event(first,{title:"Same event",status:"published"});
+    await event(second,{title:"Same event",status:"cancelled"});
+    await event(outsider,{title:"Same event",status:"published",createdBy:deputy});
+    await write(`eventApplications/${first}_${student}`,application(first,student,"confirmed"));
+    await write(`eventApplications/${first}_${deputy}`,application(first,deputy,"attended"));
+    await write(`eventApplications/${second}_${student}`,application(second,student,"pending"));
+    await write(`eventApplications/${second}_other`,{...application(second,"other","pending"),organizationId:deputy});
+    const get = (uid,eventIds) => invoke("getOrganizerEventCounts",uid,{eventIds});
+    assert.deepEqual(await get(owner,[first,second,outsider,first]),[
+      {id:first,confirmed:2,pending:0},{id:second,confirmed:0,pending:1},
+    ]);
+    assert.deepEqual(await get(student,[first,second]),[]);
+    await assert.rejects(get(owner,Array(11).fill(first)),{code:"invalid-argument"});
+  });
+
+  await check("#230 organizer tasks distinguish unread, unanswered and check-in", async () => {
+    const id = "organizer-task-due";
+    await event(id,{status:"published",startAt:Timestamp.fromMillis(Date.now()+600_000)});
+    await write(`eventApplications/${id}_${student}`,application(id,student,"confirmed"));
+    const tasks = (uid,after) => contact(uid,id,"organizationTasks",{after});
+    const base = `events/${id}/contactInquiries/`;
+    const batch = db.batch();
+    for (let i=0;i<31;i++) {
+      batch.set(db.doc(base+"answered-"+i),{
+        awaitingOrganizer:false,resolved:false,updatedAt:Timestamp.now(),
+      });
+    }
+    batch.set(db.doc(base+"legacy"),{
+      name:"Previous inquiry",resolved:false,updatedAt:Timestamp.fromMillis(Date.now()-1000),
+    });
+    batch.set(db.doc(base+"legacy/messages/legacy-first"),{fromOrganizer:false,createdAt:Timestamp.now()});
+    await batch.commit();
+    const first = await tasks(owner);
+    assert.deepEqual(first.waiting,[]);
+    assert.ok(first.next);
+    assert.equal(first.checkInPending,1);
+    const older = await tasks(owner,first.next);
+    assert.equal(older.checkInPending,null);
+    assert.deepEqual(older.waiting.map(thread=>thread.id),["legacy"]);
+    await assert.rejects(tasks(student),{code:"permission-denied"});
+
+    await contact(student,id,"inquirySend",{requestId:"organizer_task_question",text:"Question"});
+    const notifications = await db.collection("notifications").where("targetId","==",id).get();
+    await notifications.docs[0].ref.update({isRead:true});
+    assert.ok((await tasks(owner)).waiting.some(thread=>thread.id === student));
+    await contact(owner,id,"inquirySend",{targetId:student,requestId:"organizer_task_reply",text:"Reply"});
+    assert.ok(!(await tasks(owner)).waiting.some(thread=>thread.id === student));
+    await db.doc(`eventApplications/${id}_${student}`).update({status:"attended"});
+    assert.equal((await tasks(owner)).checkInPending,0);
+  });
+
+  await check("#228 history counts created notifications without exposing private content", async () => {
+    const id = "delivery-history-event";
+    await live(id);
+    const helper = "delivery-history-contact";
+    await user(helper);
+    await write(`eventStaff/${id}/operators/${helper}`,{ownerId:owner,status:"active",role:"communication"});
+    await write(`eventApplications/${id}_${student}`,application(id,student,"confirmed"));
+    const history = (uid, after) => invoke("listEventDeliveryHistory",uid,{eventId:id,after});
+    const {audiences} = await contact(owner,id,"list");
+    const {noticeId} = await contact(owner,id,"publish",{
+      requestId:"delivery_history_notice",text:"Private body",audience:"confirmed",
+      important:true,requiresAck:true,token:audiences.confirmed.token,
+    });
+    const queued = (await history(owner)).items[0];
+    assert.deepEqual([queued.kind,queued.sent,queued.confirmed,queued.state],["notice",0,0,"running"]);
+    const {dispatchNotice} = requireFunctions("./lib/services/eventContacts.js");
+    await Promise.all([
+      dispatchNotice(id,noticeId,"initial_0"),
+      dispatchNotice(id,noticeId,"initial_0"),
+    ]);
+    await contact(student,id,"confirm",{noticeId});
+    const send = (action,data = {}) => invoke("eventQuestionnaires",owner,{eventId:id,action,...data});
+    const pollId = "delivery-log-poll";
+    const preview = await send("pollPreview");
+    await send("pollCreate",{
+      pollId,title:"Private questions",audience:"confirmed",
+      audienceRevision:preview.confirmed.revision,deadline:Date.now()+86400000,
+      questions:[{label:"Sensitive question",kind:"text"}],
+    });
+    await send("pollRemind",{pollId});
+    const items = (await history(owner)).items;
+    assert.deepEqual(items.map(item => item.kind).sort(),["notice","poll","pollReminder"]);
+    for (const item of items) assert.deepEqual([item.sent,item.state],[1,"complete"]);
+    assert.equal(items.find(item => item.kind === "notice").confirmed,1);
+    assert.doesNotMatch(JSON.stringify(items),/Private body|Sensitive question/);
+    assert.deepEqual((await history(helper)).items.map(item => item.kind),["notice"]);
+    await assert.rejects(history(student),{code:"permission-denied"});
+    await assert.rejects(history(helper,items.find(item => item.kind === "poll").id),
+      {code:"invalid-argument"});
+  });
+
   await check("#227 imports only currently consenting past attendees", async () => {
     const id = "past-attendees-destination";
     const source = "past-attendees-source";
@@ -1698,6 +1818,66 @@ try {
       2,
     );
   });
+  await check("#241 operation and backlog logs exclude submitted information", async () => {
+    const id = "event-operations-monitoring";
+    const uid = "operations-monitoring-student";
+    const code = "698431";
+    const privateAnswer = "CONFIDENTIAL_FREE_FORM_241";
+    const privateContact = "private-contact-241@example.test";
+    const { readEventDeliveryBacklog } = requireFunctions("./lib/scheduled/eventDeliveryBacklog.js");
+    await user(uid);
+    await event(id, {status: "published", startAt: Timestamp.fromMillis(Date.now() + 30 * 60_000)});
+    const before = await readEventDeliveryBacklog(Timestamp.now());
+    await Promise.all([
+      db.doc(`events/${id}/deliveryHistory/stuck`).set({
+        state: "retrying", createdAt: Timestamp.fromMillis(Date.now() - 31 * 60_000), title: privateAnswer,
+      }),
+      db.doc(`events/${id}/deliveryHistory/recent`).set({state: "running", createdAt: Timestamp.now()}),
+      db.doc(`pollReminderJobs/${id}`).set({plannedAt: Timestamp.fromMillis(Date.now() - 31 * 60_000)}),
+      db.doc(`eventCheckIns/${id}`).set({code}),
+    ]);
+    const log = await captureOperationLogs(async () => {
+      const submit = () => invoke("submitApplication", uid, {
+        eventId: id, consentAccepted: true, participantMessage: privateAnswer,
+        emergencyContact: privateContact, emergencyContactAuthorityConfirmed: true,
+        sensitiveInfoConsent: true,
+      });
+      db.runTransaction = async () => {
+        throw new Error(`${privateAnswer} ${privateContact} ${code}`);
+      };
+      try {
+        await assert.rejects(submit, {code: "internal"});
+      } finally {
+        db.runTransaction = originalTransaction;
+      }
+      await submit();
+      const applicationId = `${id}_${uid}`;
+      const row = db.doc(`eventApplications/${applicationId}`);
+      assert.equal((await row.get()).get("participantMessage"), privateAnswer);
+      await row.update({status: "confirmed"});
+      await assert.rejects(invoke("checkInToEvent", uid, {eventId: id, code: "111111"}), {code: "permission-denied"});
+      assert.equal((await invoke("checkInToEvent", uid, {eventId: id, code})).status, "attended");
+      await invoke("reportClientError", uid, {
+        errorId: "241FADB2E8FF", name: privateAnswer, message: privateContact,
+        path: "/" + code, componentStack: privateAnswer,
+      });
+      const backlog = await readEventDeliveryBacklog(Timestamp.now());
+      assert.equal(backlog.retrying, before.retrying + 1);
+      assert.equal(backlog.running, before.running);
+      assert.equal(backlog.overdueReminders, before.overdueReminders + 1);
+      await invoke("monitorEventDeliveryBacklog", owner, {});
+    });
+    assert.deepEqual(log.filter(entry => entry.operation === "application_submit").map(entry => entry.outcome),
+      ["failed", "succeeded"]);
+    assert.deepEqual(log.filter(entry => entry.operation === "check_in").map(entry => entry.outcome),
+      ["rejected", "succeeded"]);
+    assert.ok(log.some(entry => entry.telemetry === "client_render_v1" && entry.errorId === "241FADB2E8FF"));
+    assert.ok(log.some(entry => entry.telemetry === "event_delivery_backlog_v1" && entry.outcome === "backlogged"));
+    const encoded = JSON.stringify(log);
+    for (const value of [privateAnswer, privateContact, code, uid]) assert.ok(!encoded.includes(value));
+    await db.doc(`pollReminderJobs/${id}`).delete();
+  });
+
   await check(
     "#125 #126 1000 recipients, same name, retry and reminders",
     async () => {
@@ -1732,19 +1912,37 @@ try {
         audience: "applicants",
       };
       input.audienceRevision = (await q(owner, "pollPreview")).applicants.revision;
-      // Interrupt between notification batches, then resume after a reload.
-      let attempts = 0;
-      db.runTransaction = (...args) => {
-        if (++attempts === 3) throw new Error("interrupted delivery");
-        return originalTransaction(...args);
-      };
-      try {
-        await assert.rejects(q(owner, "pollCreate", input), /interrupted delivery/);
-      } finally {
-        db.runTransaction = originalTransaction;
-      }
+      // Interrupt the second notification batch independently of bookkeeping transactions.
+      let batches = 0;
+      db.runTransaction = (callback, ...args) => originalTransaction(async tx => {
+        const create = tx.create.bind(tx);
+        let started = false;
+        tx.create = (ref, data) => {
+          if (!started && ref.parent.id === "notifications" && data.targetId === id) {
+            started = true;
+            if (++batches === 2) throw new Error("interrupted delivery");
+          }
+          return create(ref,data);
+        };
+        return callback(tx);
+      }, ...args);
+      const failed = await captureOperationLogs(async () => {
+        try {
+          await assert.rejects(q(owner, "pollCreate", input), {code: "internal"});
+        } finally {
+          db.runTransaction = originalTransaction;
+        }
+      });
+      assert.ok(failed.some(entry => entry.operation === "poll_publish" && entry.outcome === "failed"));
+      assert.ok(!JSON.stringify(failed).includes("interrupted delivery"));
+      const history = () => invoke("listEventDeliveryHistory",owner,{eventId:id});
       assert.equal((await q(owner,"pollGet")).pending, true);
-      assert.equal((await q(owner,"pollResume")).sent, 850);
+      assert.deepEqual((await history()).items.map(row => [row.sent,row.state]),[[150,"retrying"]]);
+      const recovered = await captureOperationLogs(async () => {
+        assert.equal((await q(owner,"pollResume")).sent, 850);
+      });
+      assert.ok(recovered.some(entry => entry.operation === "poll_resume" && entry.outcome === "succeeded"));
+      assert.deepEqual((await history()).items.map(row => [row.sent,row.state]),[[1000,"complete"]]);
       assert.equal((await q(owner,"pollGet")).pending, false);
       await q(owner, "pollCreate", input);
       for (const uid of [student, deputy])
