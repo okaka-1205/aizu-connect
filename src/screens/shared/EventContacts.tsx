@@ -337,10 +337,10 @@ export function EventContacts({
           >
             個別の問い合わせ
           </button>
-          <button type="button" disabled={pending} onClick={() => {
+          <button type="button" disabled={pending || loadingMessagePage} onClick={() => {
             setCursor(null);
             refresh((n) => n + 1);
-          }} disabled={pending || loadingMessagePage}>
+          }}>
             再読み込み
           </button>
         </div>
