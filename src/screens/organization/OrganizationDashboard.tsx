@@ -69,6 +69,7 @@ import type {
 import { AccountDeletionPanel } from "../shared/AccountDeletionPanel";
 import { EventDrawer } from "../shared/EventDrawer";
 import { EventContactButton, EventContacts } from "../shared/EventContacts";
+import { FirstEventGuide } from "./components/FirstEventGuide";
 import { OrganizerTaskQueue } from "./components/OrganizerTaskQueue";
 import { EventDeliveryHistory } from "../shared/EventDeliveryHistory";
 import { EventQuestionnaires } from "../shared/EventQuestionnaires";
@@ -573,8 +574,8 @@ export function OrganizationDashboard({
     );
   };
 
-  const selectManagedEvent = (eventId: string) => {
-    setManagementSection("participants");
+  const selectManagedEvent = (eventId: string, section = "participants") => {
+    setManagementSection(section);
     setOverviewPoll(undefined);
     setApplicantStatusFilter("all");
     setApplicantSearch("");
@@ -584,8 +585,7 @@ export function OrganizationDashboard({
 
   const openEventListSection = (eventId: string, section: string, focusId: string) => {
     rememberEventListPosition(focusId);
-    selectManagedEvent(eventId);
-    setManagementSection(section);
+    selectManagedEvent(eventId, section);
   };
 
   const openManagedMessages = () => {
@@ -601,6 +601,7 @@ export function OrganizationDashboard({
 
   const goToOrganizationHome = () => {
     showOrganizationView("home");
+    setManagementSection("participants");
     setSelectedEventId(null);
     setEditingEventId(null);
     setActiveRoomId(null);
@@ -719,24 +720,20 @@ export function OrganizationDashboard({
                 <button type="button" onClick={() => setInquiryLimit(n => n + 25)}>古い未読をさらに表示</button>}
             </details>
           </section>
-          <details className="event-tool">
-            <summary>はじめてのイベント運営</summary>
-            {events.length === 0 ? <p>企画を作成するところから始めましょう。</p> :
-              publishedWorkloadEvents.length === 0 ? <p>公開前の企画は、イベント一覧で審査状況を確認できます。</p> :
-              <p>{typeof pendingTotal === "number" && pendingTotal > 0
+          <FirstEventGuide
+            status={events.length === 0 ? "企画を作成するところから始めましょう。" :
+              publishedWorkloadEvents.length === 0 ? "公開前の企画は、イベント一覧で審査状況を確認できます。" :
+              typeof pendingTotal === "number" && pendingTotal > 0
                 ? `参加承認待ちが${pendingTotal}件あります。企画を選んで確認してください。`
-                : "公開中の企画は、募集リンクの共有や開催前の連絡に進めます。"}</p>}
-            <ol>
-              <li><button type="button" onClick={() => showOrganizationView("create")}>日時と申込内容を入力し、企画を申請</button></li>
-              <li><button type="button" onClick={() => showOrganizationView("events")}>公開後、イベント一覧から募集リンクを共有</button></li>
-              <li><button type="button" onClick={() => showOrganizationView("participants")}>参加申請を承認</button></li>
-              <li><button type="button" onClick={openManagedMessages}>開催前に参加者へ連絡</button></li>
-              <li><button type="button" onClick={() => {
-                showOrganizationView("participants");
-                setManagementSection("checkin");
-              }}>当日のQR受付と出欠管理</button></li>
-            </ol>
-          </details>
+                : "公開中の企画は、募集リンクの共有や開催前の連絡に進めます。"}
+            openCreate={() => showOrganizationView("create")}
+            openEvents={() => showOrganizationView("events")}
+            openSection={section => {
+              showOrganizationView("participants");
+              setManagementSection(section);
+            }}
+            openMessages={openManagedMessages}
+          />
           <StaffAssignments uid={appUser.uid} onEdit={editManagedEvent} onChat={eventId=>{
             selectOrganizationChatRoom("event_"+eventId);showOrganizationView("messages");
           }}/>
@@ -1055,11 +1052,7 @@ export function OrganizationDashboard({
                 <button
                   type="button"
                   key={event.id}
-                  onClick={() => {
-                    const section = managementSection;
-                    selectManagedEvent(event.id);
-                    if (section === "checkin") setManagementSection(section);
-                  }}
+                  onClick={() => selectManagedEvent(event.id, managementSection)}
                 >
                   <span>
                     <strong>{event.title}</strong>

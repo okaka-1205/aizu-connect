@@ -1,3 +1,4 @@
+import { HomeScreenGuide } from "../../components/HomeScreenGuide";
 import { parseEntry } from "../../lib/entryLinks";
 import {
   Check,
@@ -514,6 +515,7 @@ export function AuthScreen(props: {
               </button>
             </p>
           )}
+          <HomeScreenGuide />
         </div>
       </div>
       {legalDocument && (

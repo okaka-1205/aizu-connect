@@ -2059,3 +2059,19 @@ kbd {
   block-size: 1px;
   overflow: hidden;
 }
+
+.home-screen-guide {
+  margin-block: 12px;
+}
+
+.home-screen-guide summary {
+  min-block-size: 44px;
+  padding-block: 12px;
+  cursor: pointer;
+}
+
+.home-screen-guide p {
+  margin-block: 0 8px;
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
