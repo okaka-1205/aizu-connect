@@ -3874,23 +3874,22 @@ test("student can open the planning dashboard and submit an event plan", async (
     const loadMoreUsers = userOperations.getByRole("button", {
       name: "さらに50件読み込む",
     });
-    const managedUserRows = userOperations.locator(".review-row");
-    for (
-      let pageNumber = 0;
-      pageNumber < 4 && (await managedUser.count()) === 0;
-      pageNumber += 1
-    ) {
-      if (!(await loadMoreUsers.isVisible())) break;
-      const previousCount = await managedUserRows.count();
-      await loadMoreUsers.click();
-      await expect
-        .poll(() => managedUserRows.count())
-        .toBeGreaterThan(previousCount);
-    }
-    await expect(managedUser).toBeVisible();
+    const userList = userOperations.locator(".admin-scroll-list");
     const userStatus = async () =>
       (await readFirestoreDocument(`users/admin-delete-user-${suffix}`)).fields?.status?.stringValue;
-    if (await userStatus() !== "suspended") {
+    const alreadySuspended = (await userStatus()) === "suspended";
+    if (alreadySuspended) {
+      await userOperations.getByRole("button", {name:"停止中", exact:true}).click();
+    }
+    // The visible row count can stay unchanged on a page of other statuses.
+    for (;;) {
+      await expect(userList).toHaveAttribute("aria-busy", "false");
+      await expect(userOperations.getByRole("alert")).toHaveCount(0);
+      if (await managedUser.count() || !(await loadMoreUsers.isVisible())) break;
+      await loadMoreUsers.click();
+    }
+    await expect(managedUser).toBeVisible();
+    if (!alreadySuspended) {
       await managedUser.getByRole("button", { name: "停止", exact: true }).click();
       const suspendDialog = page.getByRole("alertdialog", {
         name: "アカウントを停止",
@@ -3905,6 +3904,7 @@ test("student can open the planning dashboard and submit an event plan", async (
     const suspendedUser = userOperations
       .locator(".review-row")
       .filter({ hasText: `E2E 削除対象 ${variant}` });
+    await expect(suspendedUser).toBeVisible();
     await deletionRequest
       .getByRole("button", { name: "削除を実行", exact: true })
       .click();

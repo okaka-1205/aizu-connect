@@ -53,7 +53,14 @@ export function useAdminDashboardData({
   const [hasMoreDeletionRequests, setHasMoreDeletionRequests] = useState(false);
   const [managedUserQueryLimit, setManagedUserQueryLimit] = useState(50);
   const [managedEventQueryLimit, setManagedEventQueryLimit] = useState(50);
-  const [hasMoreManagedUsers, setHasMoreManagedUsers] = useState(false);
+  const [userAttempt, setUserAttempt] = useState(0);
+  const [userPage, setUserPage] = useState<{
+    limit: number;
+    attempt: number;
+    status: "more" | "complete" | "error";
+  }>();
+  const userPageStatus = userPage?.limit === managedUserQueryLimit &&
+    userPage.attempt === userAttempt ? userPage.status : "loading";
   const [hasMoreManagedEvents, setHasMoreManagedEvents] = useState(false);
   const [auditLogQueryLimit, setAuditLogQueryLimit] = useState(50);
   const [hasMoreAuditLogs, setHasMoreAuditLogs] = useState(false);
@@ -266,16 +273,23 @@ export function useAdminDashboardData({
   ]);
 
   useEffect(() => {
-    const usersUnsubscribe = onSnapshot(
+    return onSnapshot(
       query(
         collection(db, "users"),
         orderBy("createdAt", "desc"),
-        limit(managedUserQueryLimit),
+        limit(managedUserQueryLimit + 1),
       ),
+      { includeMetadataChanges: true },
       (snapshot) => {
-        setHasMoreManagedUsers(snapshot.size === managedUserQueryLimit);
+        // A cached partial result cannot establish the last page.
+        if (snapshot.metadata.fromCache) return;
+        setUserPage({
+          limit: managedUserQueryLimit,
+          attempt: userAttempt,
+          status: snapshot.size > managedUserQueryLimit ? "more" : "complete",
+        });
         setManagedUsers(
-          snapshot.docs
+          snapshot.docs.slice(0, managedUserQueryLimit)
             .map((userDoc) => ({
               uid: userDoc.id,
               ...(userDoc.data() as Omit<AppUser, "uid">),
@@ -283,8 +297,13 @@ export function useAdminDashboardData({
             .filter((user) => user.role !== "admin") as AppUser[],
         );
       },
-      () => setNotice("ユーザー管理データを取得できませんでした。", "error"),
+      () => setUserPage({
+        limit: managedUserQueryLimit, attempt: userAttempt, status: "error",
+      }),
     );
+  }, [managedUserQueryLimit, userAttempt]);
+
+  useEffect(() => {
     const eventsUnsubscribe = onSnapshot(
       query(
         collection(db, "events"),
@@ -329,14 +348,12 @@ export function useAdminDashboardData({
       () => setNotice("監査履歴を取得できませんでした。", "error"),
     );
     return () => {
-      usersUnsubscribe();
       eventsUnsubscribe();
       auditUnsubscribe();
     };
   }, [
     auditLogQueryLimit,
     managedEventQueryLimit,
-    managedUserQueryLimit,
     setNotice,
   ]);
   return {
@@ -357,7 +374,8 @@ export function useAdminDashboardData({
     hasMoreDeletionRequests,
     setManagedUserQueryLimit,
     setManagedEventQueryLimit,
-    hasMoreManagedUsers,
+    userPageStatus,
+    retryUsers: () => setUserAttempt(n => n + 1),
     hasMoreManagedEvents,
     setAuditLogQueryLimit,
     hasMoreAuditLogs,
