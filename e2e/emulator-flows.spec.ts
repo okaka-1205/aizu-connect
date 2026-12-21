@@ -1427,12 +1427,19 @@ test.describe("emulator-backed role flows", () => {
     await page.getByRole("textbox", { name: "イベントを検索" }).fill(title);
     await page.getByRole("button", { name: `${title}の詳細を見る` }).click();
     await page.getByRole("button", { name: "このイベントに参加する" }).click();
-    // Drop the request before it reaches the server, then retry from the UI.
+    // #336 Keep the submitted values fixed until receipt recovery completes.
+    const releaseSubmit = Promise.withResolvers<void>();
     await page.route("**/submitApplication", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
+      await releaseSubmit.promise;
       await route.abort("failed");
     });
     await confirmApplication(page);
+    try {
+      await expect(page.getByLabel("主催者へのメッセージ（任意）")).toBeDisabled();
+    } finally {
+      releaseSubmit.resolve();
+    }
     await expect(page.getByText(/受付記録を確認できません|通信エラーのため/)).toBeVisible();
     await expect(page.getByLabel("主催者へのメッセージ（任意）")).toHaveValue("E2Eから参加を希望します。");
     const projectId = process.env.VITE_FIREBASE_PROJECT_ID ?? "demo-aizu-connect-e2e";
@@ -3212,6 +3219,17 @@ test("student can open the planning dashboard and submit an event plan", async (
       await expect(answers).toHaveValue("次の回答の下書き");
       await picker.selectOption("first");
       await expect(answers).toHaveValue("最初の回答");
+      // #320 #331 A failed re-read must retain the newly committed answer.
+      answerUnavailable = true;
+      await answers.fill("保存直後の訂正");
+      await save.click();
+      await expect(dialog.getByRole("button", {name:/保存済みの回答.*再試行/})).toBeVisible();
+      await expect(answers).toHaveValue("保存直後の訂正");
+      await expect(save).toBeDisabled();
+      answerUnavailable = false;
+      await dialog.getByRole("button", {name:/保存済みの回答.*再試行/}).click();
+      await expect(answers).toBeEnabled();
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
       await picker.selectOption("second");
       await expect(answers).toHaveValue("次の回答の下書き");
     } finally {

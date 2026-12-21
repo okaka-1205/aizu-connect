@@ -934,7 +934,12 @@ const processPollReminder = async (
         startedAt);
       return;
     }
-    await deliverPoll(result);
+    // A skipped reservation has not completed, even when nobody was sent a
+    // notification. Keep its nextAttempt and let the next run check expiry.
+    if (await deliverPoll(result) === null) {
+      logScheduledDelivery("skipped", startedAt);
+      return;
+    }
     await db.runTransaction(async (tx) => {
       const [queued, poll] = await Promise.all([tx.get(job.ref), tx.get(ref)]);
       if (queued.get("reservation") === reservation &&
@@ -1029,7 +1034,7 @@ const deliverPoll = async (delivery: PollDelivery) => {
     }
     return true;
   });
-  if (!open) return 0;
+  if (!open) return plannedAt ? null : 0;
   let sent: number;
   try {
     sent = await deliverPollBatches(delivery, history);

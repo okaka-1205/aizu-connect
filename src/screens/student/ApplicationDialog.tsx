@@ -278,7 +278,7 @@ export function ApplicationDialog({
                       : ""
                 }
                 aria-current={applicationStep === step ? "step" : undefined}
-                onClick={() => moveToStep(step)}
+                disabled={isSubmitting} onClick={() => moveToStep(step)}
               >
                 <span>{index + 1}</span>
                 {step === 1 ? "内容" : step === 2 ? "回答" : "確認"}
@@ -286,6 +286,8 @@ export function ApplicationDialog({
             ))}
           </nav>}
 
+          {isSubmitting && <p role="status">送信結果を確認中です。</p>}
+          <fieldset disabled={isSubmitting} style={{display:"contents"}}>
           <section data-application-step="1" aria-label="募集内容" tabIndex={-1} hidden={!simple && applicationStep !== 1}>
             <div className="application-event-summary">
               <strong>{event.title}</strong>
@@ -486,6 +488,7 @@ export function ApplicationDialog({
             </label>
           </section>
 
+          </fieldset>
           {closed && <p className="form-hint-error" role="status">申込・訂正の受付を終了しました。</p>}
           {error && <p className="form-hint-error" role="alert">{error}</p>}
           <div className="report-dialog-actions application-dialog-actions">
@@ -502,7 +505,7 @@ export function ApplicationDialog({
               <button
                 className="text-button"
                 type="button"
-                onClick={() => moveToStep(steps[stepIndex - 1] ?? 1)}
+                disabled={isSubmitting} onClick={() => moveToStep(steps[stepIndex - 1] ?? 1)}
               >
                 <ChevronLeft size={16} />
                 戻る
@@ -512,7 +515,7 @@ export function ApplicationDialog({
               <button
                 className="primary-action"
                 type="button"
-                onClick={() => moveToStep(steps[stepIndex + 1] ?? 3)}
+                disabled={isSubmitting} onClick={() => moveToStep(steps[stepIndex + 1] ?? 3)}
               >
                 次へ
                 <ChevronRight size={16} />
