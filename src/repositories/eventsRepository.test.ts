@@ -106,4 +106,23 @@ describe("fetchPublishedEventPage", () => {
     expect(page.cursor?.id).toBe(`upcoming-${EVENT_PAGE_SIZE}`);
     expect(page.hasMore).toBe(true);
   });
+
+  it("hides a smoke event without changing the cursor for the next page", async () => {
+    const upcoming = Array.from({ length: EVENT_PAGE_SIZE + 1 }, (_, index) =>
+      eventDocument(`upcoming-${index + 1}`, Date.now() + 60_000),
+    );
+    const last = upcoming[EVENT_PAGE_SIZE - 1];
+    upcoming[EVENT_PAGE_SIZE - 1] = {
+      ...last,
+      data: () => ({ ...last.data(), smokeTestOnly: true }),
+    };
+    vi.mocked(getDocs).mockResolvedValueOnce(snapshot(upcoming));
+
+    const page = await fetchPublishedEventPage(null);
+
+    expect(page.events).toHaveLength(EVENT_PAGE_SIZE - 1);
+    expect(page.events.some((event) => event.id === last.id)).toBe(false);
+    expect(page.cursor?.id).toBe(last.id);
+    expect(page.hasMore).toBe(true);
+  });
 });

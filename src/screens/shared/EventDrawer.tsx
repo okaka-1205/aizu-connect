@@ -131,13 +131,11 @@ export function EventDrawer({
     ]).then(([eventSnapshot, reportSnapshot, favoriteSnapshot]) => {
       setPastEvents(
         eventSnapshot.docs
-          .filter((eventDocument) =>
-            eventDocument.id !== event.id && eventDocument.get("smokeTestOnly") !== true,
-          )
           .map(
             (eventDocument) =>
               ({ id: eventDocument.id, ...eventDocument.data() }) as AizuEvent,
           )
+          .filter((item) => item.id !== event.id && item.smokeTestOnly !== true)
           .slice(0, 5),
       );
       setEventReport(
