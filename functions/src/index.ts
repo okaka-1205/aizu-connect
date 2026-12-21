@@ -412,6 +412,20 @@ export const submitApplication = onCall(
         }
       }
       const eventData = eventSnapshot.data() ?? {};
+      if (eventData.smokeTestOnly === true) {
+        const configRef = db.doc(`productionSmokeEvents/${eventId}`);
+        const test = await transaction.get(configRef);
+        const expiresAt = test.get("expiresAt");
+        if (test.get("organizationId") !== eventData.createdBy ||
+          test.get("studentId") !== userId ||
+          !(expiresAt instanceof Timestamp) ||
+          expiresAt.toMillis() <= Date.now()) {
+          throw new HttpsError(
+            "permission-denied",
+            "この確認用イベントは専用アカウントでのみ申し込めます。",
+          );
+        }
+      }
       if ((eventData.revision ?? 0) !== (request.data.eventRevision ?? 0)) {
         throw new HttpsError("failed-precondition", "募集内容が更新されました。");
       }

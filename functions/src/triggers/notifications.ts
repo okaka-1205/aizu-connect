@@ -139,7 +139,7 @@ export const notifyEventPublished = onDocumentUpdated(
       );
     }
 
-    if (!isRestoration) {
+    if (!isRestoration && after.smokeTestOnly !== true) {
       let lastStudent: FirebaseFirestore.QueryDocumentSnapshot | undefined;
       let hasStudents = true;
       while (hasStudents) {
@@ -218,14 +218,13 @@ export const notifyEventPublished = onDocumentUpdated(
                 isRead: false,
                 createdAt: FieldValue.serverTimestamp(),
               },
-              async (transaction) =>
-                Boolean(
-                  await readLiveEvent(
-                    transaction,
-                    event.params.eventId,
-                    "published",
-                  ),
-                ),
+              async (transaction) => {
+                const liveEvent = await readLiveEvent(
+                  transaction, event.params.eventId, "published",
+                );
+                return liveEvent !== null &&
+                  liveEvent.get("smokeTestOnly") !== true;
+              },
             );
           }),
         );

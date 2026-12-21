@@ -143,6 +143,38 @@ const plan = (title) => ({
 try {
   await user("review-admin", "admin");
   await user("review-organizer", "organization");
+  await check("production smoke events limit applications and skip new-event broadcasts", async () => {
+    const id = "dedicated-smoke-event";
+    const student = "dedicated-smoke-student";
+    const organizer = "dedicated-smoke-organizer";
+    const regularStudent = "smoke-regression-regular-student";
+    const settings = db.doc(`productionSmokeEvents/${id}`);
+    const eventRef = db.doc(`events/${id}`);
+    const { notifyEventPublished } = requireFunctions("./lib/triggers/notifications.js");
+    await Promise.all([user(student), user(organizer, "organization"), user(regularStudent)]);
+    await event(id, { createdBy: organizer, organizationId: organizer, smokeTestOnly: true });
+    const before = await eventRef.get();
+    await eventRef.update({ status: "published" });
+    const after = await eventRef.get();
+    const apply = (uid) => submitApplication.run({
+      auth: actor(uid), data: { eventId: id, consentAccepted: true },
+    });
+    try {
+      await notifyEventPublished.run({ params: { eventId: id }, data: { before, after } });
+      assert.equal((await db.doc(`notifications/event_published_${id}`).get()).exists, true);
+      assert.equal((await db.collection("notifications").where("targetId", "==", id)
+        .where("type", "==", "new_event").get()).empty, true);
+      await assert.rejects(apply(student), (error) => error.code === "permission-denied");
+      await settings.set({ studentId: student, organizationId: organizer, expiresAt: Timestamp.now() });
+      await assert.rejects(apply(student), (error) => error.code === "permission-denied");
+      await settings.update({ expiresAt: Timestamp.fromMillis(Date.now() + 60_000) });
+      await assert.rejects(apply(regularStudent), (error) => error.code === "permission-denied");
+      assert.equal((await apply(student)).status, "pending");
+    } finally {
+      await settings.delete();
+    }
+  });
+
   await check(
     "rejects missing/stale review versions, including nanoseconds",
     async () => {

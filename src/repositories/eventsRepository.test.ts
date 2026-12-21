@@ -34,11 +34,12 @@ vi.mock("firebase/firestore", async (importOriginal) => {
 import { EVENT_PAGE_SIZE } from "../config/events";
 import { fetchPublishedEventPage } from "./eventsRepository";
 
-const eventDocument = (id: string, startAtMillis: number) =>
+const eventDocument = (id: string, startAtMillis: number, smokeTestOnly?: true) =>
   ({
     id,
     data: () => ({
       status: "published",
+      ...(smokeTestOnly ? { smokeTestOnly } : {}),
       startAt: Timestamp.fromMillis(startAtMillis),
       applicantCount: 0,
       createdAt: Timestamp.fromMillis(startAtMillis),
@@ -104,6 +105,25 @@ describe("fetchPublishedEventPage", () => {
 
     expect(page.events).toHaveLength(EVENT_PAGE_SIZE);
     expect(page.cursor?.id).toBe(`upcoming-${EVENT_PAGE_SIZE}`);
+    expect(page.hasMore).toBe(true);
+  });
+
+  it("hides a smoke event without changing the cursor for the next page", async () => {
+    const smokeId = `upcoming-${EVENT_PAGE_SIZE}`;
+    const upcoming = Array.from({ length: EVENT_PAGE_SIZE + 1 }, (_, index) =>
+      eventDocument(
+        `upcoming-${index + 1}`,
+        Date.now() + 60_000,
+        index === EVENT_PAGE_SIZE - 1 ? true : undefined,
+      ),
+    );
+    vi.mocked(getDocs).mockResolvedValueOnce(snapshot(upcoming));
+
+    const page = await fetchPublishedEventPage(null);
+
+    expect(page.events).toHaveLength(EVENT_PAGE_SIZE - 1);
+    expect(page.events.some((event) => event.id === smokeId)).toBe(false);
+    expect(page.cursor?.id).toBe(smokeId);
     expect(page.hasMore).toBe(true);
   });
 });
