@@ -1831,13 +1831,25 @@ test.describe("emulator-backed role flows", () => {
 test("#237 publishes the originating event report after switching events", async ({ page }, testInfo) => {
   testInfo.setTimeout(60_000);
   const suffix = projectSuffix(testInfo.project.name);
+  const uid = `org-report-e2e-${suffix}`;
+  const role = (value: "student" | "organization") =>
+    expect(async () => {
+      await writeFirestoreDocument(`users/${uid}`, { role: { stringValue: value } }, ["role"]);
+    }).toPass({ timeout: 12_000 });
+  await role("organization");
   const { fields } = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
   const events = [
     { id: `report-origin-${suffix}-${testInfo.retry}`, title: "活動報告 元の企画" },
     { id: `report-other-${suffix}-${testInfo.retry}`, title: "活動報告 別の企画" },
   ];
   for (const event of events) {
-    await writeFirestoreDocument(`events/${event.id}`, { ...fields, title: { stringValue: event.title }, startAt: {timestampValue: new Date(Date.now() + 91 * 86_400_000).toISOString()} });
+    await writeFirestoreDocument(`events/${event.id}`, {
+      ...fields,
+      title: { stringValue: event.title },
+      createdBy: { stringValue: uid },
+      organizationId: { stringValue: uid },
+      startAt: { timestampValue: new Date(Date.now() + 91 * 86_400_000).toISOString() },
+    });
   }
   let beginUpload!: () => void;
   let releaseUpload!: () => void;
@@ -1851,8 +1863,9 @@ test("#237 publishes the originating event report after switching events", async
     await route.continue();
   });
 
-  await login(page, organizationEmail(testInfo.project.name));
-  await page.getByRole("button", { name: /^イベント/ }).click();
+  await login(page, `${uid}@example.com`);
+  await page.getByRole("navigation", { name: "企画管理メニュー" })
+    .getByRole("button", { name: /^イベント/ }).click();
   await page.getByRole("textbox", { name: "企画したイベントを検索" }).fill(events[0].title);
   await page.locator(".managed-event-row").filter({ hasText: events[0].title })
     .getByRole("button", { name: new RegExp("^" + events[0].title) }).click();
@@ -1891,10 +1904,6 @@ test("#237 publishes the originating event report after switching events", async
   await pick(events[1].title);
   await openReport();
   await expect(body).toHaveValue("企画Bの下書き");
-  const uid = `org-e2e-${suffix}`;
-  const role = async (value: "student" | "organization") => {
-    await writeFirestoreDocument(`users/${uid}`, { role: { stringValue: value } }, ["role"]);
-  };
   try {
     await role("student");
     await expect(page.getByRole("navigation", { name: "メインナビゲーション" })).toBeVisible();
