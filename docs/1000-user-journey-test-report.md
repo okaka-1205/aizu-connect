@@ -373,3 +373,26 @@ Firestore Emulatorで、メンバーの変更と処理待ちジョブを同じ�
   --config firebase.event-peak.json --project demo-aizu-connect-event-peak --only firestore \
   './scripts/run-with-node24.sh node functions/scripts/verify-chat-member-count-retries.mjs'
 ```
+
+### Functionsエミュレーターでの自動配送と再試行
+
+メンバー変更と集計ジョブを同じFirestoreバッチで保存し、Functionsエミュレーターの `onDocumentCreated` が Cloud Tasks エミュレーターにタスクを登録しました。タスクはエミュレーターから `onTaskDispatched` に自動配送されます。集計結果とジョブ完了を同一トランザクションに保存し、反映済みより古い集計を破棄します。 [Functionsエミュレーターのバックグラウンドトリガーとタスクキュー](https://firebase.google.com/docs/emulator-suite/connect_functions)
+
+| 試験 | 結果 |
+| --- | --- |
+| ジョブを保存 | Firestoreの作成イベントでタスクが自動登録され、初回配送で人数が更新された |
+| 保存前にワーカーが一時失敗 | タスクは自動で2回配送され、再試行番号1で人数が更新された |
+| 保存と完了記録の直後にワーカーが失敗 | タスクは自動で2回配送されたが、集計結果の反映と完了は1回だった |
+| 同じジョブを2件のタスクとして配送 | 同じ人数に収束し、ジョブは1回だけ完了した |
+| メンバー追加の古い集計より削除の集計が先に確定 | 古い集計を破棄し、削除後の1人が維持された |
+| タスク登録失敗とタスクの自動再試行上限 | ジョブはFirestoreに残った。回収用HTTP Functionを呼ぶと両方が再登録され、人数は実数に復旧した |
+
+登録失敗と再試行上限の障害を同時に起こした試行ではFunctionsエミュレーターとの接続が切れたため、最終試験では順に障害を起こしました。回収用Functionは試験コードからHTTPで明示的に呼び出しました。Cloud Schedulerによる定時呼び出し、デプロイ先のIAM、本番の再試行間隔と集中時の処理量は未検証です。Cloud Tasksのエミュレーターと実環境では配送の挙動が異なります。 [Cloud Tasksエミュレーション](https://firebase.google.com/docs/emulator-suite/connect_functions#instrument-your-app-for-task-queue-functions-emulation)
+
+```sh
+npm --prefix functions ci
+./scripts/run-with-node24.sh npx -y firebase-tools@15.36.0 emulators:exec \
+  --config firebase.chat-count-emulator.json --project demo-aizu-connect-chat-count \
+  --only functions,firestore \
+  'FUNCTIONS_EMULATOR_HOST=127.0.0.1:15106 ./scripts/run-with-node24.sh node functions/scripts/verify-chat-count-functions-dispatch.mjs'
+```
