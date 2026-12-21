@@ -1,0 +1,18 @@
+{
+  "functions": {
+    "source": "functions/scripts/fixtures/chat-count-dispatch",
+    "codebase": "chat-count-dispatch-fixture"
+  },
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "emulators": {
+    "functions": { "host": "127.0.0.1", "port": 15106 },
+    "firestore": { "host": "127.0.0.1", "port": 31082, "websocketPort": 32152 },
+    "tasks": { "host": "127.0.0.1", "port": 19499 },
+    "hub": { "host": "127.0.0.1", "port": 27402 },
+    "logging": { "host": "127.0.0.1", "port": 27502 },
+    "ui": { "enabled": false }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "chat-count-dispatch-emulator-fixture",
+  "private": true,
+  "main": "index.cjs",
+  "engines": { "node": "24" },
+  "dependencies": {
+    "firebase-admin": "^14.2.0",
+    "firebase-functions": "^7.3.2"
+  }
+}
