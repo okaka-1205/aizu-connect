@@ -13,6 +13,7 @@ const labels = {
 };
 const states: Record<string, string> = {
   running: "処理中",
+  cancelled: "予約解除", replaced: "予約変更",
   retrying: "送信処理でエラー",
   complete: "作成処理完了",
   expired: "締切到達",

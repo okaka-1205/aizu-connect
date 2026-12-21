@@ -141,7 +141,8 @@ export async function deliverEventEmail(
       db.doc(`eventApplications/${applicationId}`), notification.ref,
     );
     const attempts = sent.get("attempts") ?? 0;
-    const retryable = sent.get("state") === "rateLimited" && attempts < 3;
+    const retryable = ["rateLimited", "beforeSendFailed"]
+      .includes(sent.get("state")) && attempts < 3;
     if ((sent.exists && !retryable) || !current.exists ||
       settings.get(kind) !== true ||
       settings.get("addressHash") !== addressHash ||
@@ -171,6 +172,7 @@ export async function deliverEventEmail(
   });
   if (!claimed) return;
   const startedAt = Date.now();
+  let startedSending = false;
   let state: "rateLimited" | "accepted" | "rejected" |
     "unconfirmed" | "skipped" = "skipped";
   try {
@@ -184,6 +186,7 @@ export async function deliverEventEmail(
       (enabledSince(currentSettings, kind)?.toMillis() ?? Infinity) <=
         createdAt) {
       await receipt.update({state: "sending"});
+      startedSending = true;
       const accepted = await send({
         to: address, key, subject: titles[kind],
         text: `Aizu Connectで${titles[kind]}。\n\n` +
@@ -193,16 +196,22 @@ export async function deliverEventEmail(
         "rateLimited" : accepted ? "accepted" : "rejected";
     }
   } catch {
+    if (!startedSending) {
+      await receipt.update({state: "beforeSendFailed"});
+      if (claimed < 3) throw new Error("Event email preflight failed");
+      logTransportOutcome("email_delivery", "preflightFailed", startedAt);
+      return;
+    }
     // An interrupted response might follow an accepted request.
     state = "unconfirmed";
   }
   await receipt.update({state});
-  logTransportOutcome("email_delivery",
-    state === "rateLimited" ? "rejected" : state, startedAt);
-  // Only an explicit rate limit is safe to retry. Recheck consent on re-entry.
+  // The trigger logs retrying once. Only terminal failures count as failed.
   if (state === "rateLimited" && claimed < 3) {
     throw new Error("Event email rate limited");
   }
+  logTransportOutcome("email_delivery",
+    state === "rateLimited" ? "rejected" : state, startedAt);
 }
 
 export const dispatchEventEmail = onDocumentCreated({

@@ -17,6 +17,7 @@ export function useRetainedRead<T>(
   useEffect(() => {
     activeScope.current = scope;
     if (!scope) return;
+    let active = true;
     const request = ++generation.current;
     const mark = (phase: ReadPhase) =>
       setState((previous) => ({
@@ -27,13 +28,13 @@ export function useRetainedRead<T>(
     mark("loading");
     void load()
       .then((value) => {
-        if (generation.current === request) setState({ scope, phase: "ready", value });
+        if (active && generation.current === request) setState({ scope, phase: "ready", value });
       })
       .catch(() => {
-        if (generation.current === request) mark("error");
+        if (active && generation.current === request) mark("error");
       });
     return () => {
-      generation.current++;
+      active = false;
     };
   }, [scope, load, version, attempt]);
 

@@ -53,7 +53,8 @@ export const readEventDeliveryBacklog = async (now: Timestamp) => {
 };
 
 export const monitorEventDeliveryBacklog = onSchedule(
-  {schedule: "every 15 minutes", timeZone: "Asia/Tokyo", timeoutSeconds: 60},
+  {region: "asia-northeast1", schedule: "every 15 minutes",
+    timeZone: "Asia/Tokyo", timeoutSeconds: 60},
   async () => {
     const telemetry = "event_delivery_backlog_v1";
     try {

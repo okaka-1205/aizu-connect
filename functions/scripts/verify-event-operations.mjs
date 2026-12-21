@@ -103,11 +103,12 @@ await check("#77 invitations respect opt-in and response state", async () => {
   const preview=await withEvent(owner,"eventQuestionnaires",{action:"recruitmentList"});
   assert.equal(preview.applied,2);
   await owner("eventQuestionnaires",{eventId,action:"recruitmentSave",targets:[]},409);
-  const savedRoster = await withEvent(owner,"eventQuestionnaires",{action:"recruitmentSave",targets:preview.targets,revision:preview.revision});
+  const savedRoster = await withEvent(owner,"eventQuestionnaires",{action:"recruitmentSave",targets:[...preview.targets,...Array(101).fill(participant)],revision:preview.revision});
   assert.notEqual(savedRoster.revision, preview.revision);
   assert.equal((await withEvent(owner,"eventQuestionnaires",{action:"recruitmentList"})).revision, savedRoster.revision);
   await owner("eventQuestionnaires",{eventId,action:"recruitmentSave",targets:[],revision:preview.revision},409);
   assert.equal(preview.missing,1);
+  assert.equal(preview.available,1);
   await withEvent(other,"eventQuestionnaires",{action:"recruitmentDecline"});
   assert.equal((await withEvent(owner,"eventQuestionnaires",{action:"recruitmentRemind",preview:preview.preview})).sent,0);
 });
@@ -126,6 +127,15 @@ await check("#87 private additional poll supports multiple dates and an edited a
   const results=await withEvent(owner,"eventQuestionnaires",{action:"pollSummary",pollId});
   assert.equal(results.responses.length,1);
   assert.deepEqual(results.responses[0].answers,[["Fri"]]);
+  const reservation = await withEvent(owner,"eventQuestionnaires",{
+    action:"pollSetReminder",pollId,at:Date.now()+600000});
+  const {deliveryRecord} = await import("../lib/services/deliveryHistory.js");
+  const record = deliveryRecord(eventId,"pollReminder",pollId,"auto:"+reservation.revision);
+  await record.set({state:"retrying",sent:1});
+  await withEvent(owner,"eventQuestionnaires",{
+    action:"pollSetReminder",pollId,at:null,revision:reservation.revision});
+  assert.equal((await record.get()).get("state"),"cancelled");
+  assert.equal((await record.get()).get("sent"),1);
 });
 
 await check("#85 inquiry stays between the student and organizer", async () => {

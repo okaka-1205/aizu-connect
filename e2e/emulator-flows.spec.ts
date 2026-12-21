@@ -3344,7 +3344,21 @@ test("student can open the planning dashboard and submit an event plan", async (
   }, testInfo) => {
     testInfo.setTimeout(120_000);
     const variant = projectVariant(testInfo.project.name);
-    const eventTitle = `E2E 参加者管理 ${variant}`;
+    const suffix = projectSuffix(testInfo.project.name);
+    const baseId = "event-e2e-participant-management-" + suffix;
+    const eventId = testInfo.retry ? baseId + "-retry-" + testInfo.retry : baseId;
+    const eventPath = "events/" + eventId;
+    const eventTitle = `E2E 参加者管理 ${variant}` + (testInfo.retry ? " 再試行" + testInfo.retry : "");
+    const applicationId = eventId + "_student-late-" + suffix;
+    const applicationPath = "eventApplications/" + applicationId;
+    if (testInfo.retry) {
+      const seed = await readFirestoreDocument("testFixtures/" + baseId);
+      const row = await readFirestoreDocument("testFixtures/" + baseId + "_student-late-" + suffix);
+      await writeFirestoreDocument(eventPath, {...seed.fields, title:{stringValue:eventTitle}});
+      await writeFirestoreDocument(applicationPath, {...row.fields, id:{stringValue:applicationId},
+        eventId:{stringValue:eventId},eventTitle:{stringValue:eventTitle}});
+    }
+    expect((await readFirestoreDocument(eventPath)).fields?.status?.stringValue).toBe("published");
     const studentName = `E2E 後参加 ${variant}`;
     await login(page, organizationEmail(testInfo.project.name));
     await page.getByRole("button", { name: /^イベント/ }).click();
@@ -3367,7 +3381,6 @@ test("student can open the planning dashboard and submit an event plan", async (
         qrCode.evaluate((image: HTMLImageElement) => image.naturalWidth),
       )
       .toBe(280);
-    const eventPath = "events/event-e2e-participant-management-" + projectSuffix(testInfo.project.name);
     const {fields} = await readFirestoreDocument(eventPath);
     const start = Date.parse(fields?.startAt?.timestampValue ?? "");
     expect(Number.isFinite(start)).toBe(true);
@@ -3390,8 +3403,6 @@ test("student can open the planning dashboard and submit an event plan", async (
       .locator(".applicant-row")
       .filter({ hasText: studentName });
     await expect(applicant).toBeVisible();
-    const suffix = projectSuffix(testInfo.project.name);
-    const applicationPath = `eventApplications/event-e2e-participant-management-${suffix}_student-late-${suffix}`;
     const savedField = async (name:string) =>
       (await readFirestoreDocument(applicationPath)).fields?.[name]?.stringValue;
     const organizerNote = applicant.getByLabel(`${studentName}さんの運営メモ`);

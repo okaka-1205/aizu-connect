@@ -53,7 +53,7 @@ export function useManagedEventList(
     eventPageStart,
     eventPageStart + MANAGED_EVENTS_PER_PAGE,
   );
-  const eventCounts = useOrganizerEventCounts(
+  const {counts:eventCounts, updatedAt:countsTime, refreshCounts} = useOrganizerEventCounts(
     uid,
     showingList ? pagedEvents.map((event) => event.id) : [],
   );
@@ -91,7 +91,7 @@ export function useManagedEventList(
     eventPage,
     eventPageStart,
     pagedEvents,
-    eventCounts,
+    eventCounts, countsTime, refreshCounts,
     changeEventPage,
     resetEventPage: () => setEventPageState({ criteria: "", page: 1 }),
     returnToEventList,

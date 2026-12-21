@@ -1,3 +1,4 @@
+import { useDeadline } from "../../hooks/useDeadline";
 import { ReadFeedback, type ReadPhase } from "../../components/ui/ReadFeedback";
 import { RecruitmentRoster } from "./RecruitmentRoster";
 import { requestQuestionnaire as request, type QuestionnaireInput, type QuestionnairePoll as Poll } from "../../repositories/questionnaireRepository";
@@ -17,7 +18,7 @@ type Access = {
   organizer?: string;
   eligible: boolean;
   declined: boolean;
-  open: boolean;
+  open: boolean; closesAt?: number;
   applicationStatus: EventApplication["status"] | null;
 };
 const format = new Intl.DateTimeFormat("ja-JP", {
@@ -148,6 +149,7 @@ function Questionnaires({
   eventId, owner = false, previous = [], selectedId, selectionVisit, guard, onOpened,
 }: EventQuestionnaireProps) {
   const [access, setAccess] = useState<Access>();
+  const closed = useDeadline(access?.closesAt);
   const [polls, setPolls] = useState<Poll[]>([]);
   const [nextPollPage, setNextPollPage] = useState<string | null>(null);
   const [selectedPoll, setSelectedPoll] = useState<Poll>();
@@ -289,6 +291,7 @@ function Questionnaires({
       {owner && <RecruitmentRoster eventId={eventId} previous={previous} />}
       {access?.eligible && (
         <div>
+          {(closed || !access.open) && <p role="status">募集受付は終了しました。</p>}
           {access.applicationStatus ? (
             <p>
               {applicationStatusLabel(access.applicationStatus)}。
@@ -299,7 +302,7 @@ function Questionnaires({
           ) : (
             <button
               type="button"
-              disabled={busy || !access.open}
+              disabled={busy || closed || !access.open}
               onClick={() =>
                 void run(async () => {
                   await scoped("recruitmentDecline");

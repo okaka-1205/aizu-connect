@@ -70,6 +70,8 @@ function EventTasks({ event, refreshKey, onInquiry, onCheckIn }: {
   const opensAt = period?.opensAt;
   const closesAt = period?.closesAt;
   const checkInOpen = checkInWindow(start, end, now);
+  const depth = useRef(1);
+  const [failedCursor, setFailedCursor] = useState<Cursor>();
   const requests = useRef({generation: 0});
   const busyRef = useRef(false);
 
@@ -102,7 +104,20 @@ function EventTasks({ event, refreshKey, onInquiry, onCheckIn }: {
       busyRef.current = true;
       setBusy(true);
       setError(false);
-      void load(event.id).then(result => {
+      setFailedCursor(undefined);
+      const loadVisible = async () => {
+        let page = await load(event.id);
+        let n = 1;
+        while (current && revision === cycle.generation && page.next && n < depth.current) {
+          const more = await load(event.id, page.next);
+          page = {...page, next:more.next, waiting:[...new Map([...page.waiting,...more.waiting]
+            .map(thread => [thread.id,thread])).values()]};
+          n++;
+        }
+        if (current && revision === cycle.generation) depth.current = n;
+        return page;
+      };
+      void loadVisible().then(result => {
         if (current && revision === cycle.generation) setPage(result);
       }).catch(() => {
         if (current && revision === cycle.generation) setError(true);
@@ -131,13 +146,16 @@ function EventTasks({ event, refreshKey, onInquiry, onCheckIn }: {
     setError(false);
     try {
       const result = await load(event.id, after);
-      if (revision === requests.current.generation) setPage(previous => previous && ({
+      if (revision !== requests.current.generation) return;
+      depth.current++;
+      setFailedCursor(undefined);
+      setPage(previous => previous && ({
         ...previous, next: result.next,
         waiting: [...new Map([...previous.waiting, ...result.waiting]
           .map(thread => [thread.id, thread])).values()],
       }));
     } catch {
-      if (revision === requests.current.generation) setError(true);
+      if (revision === requests.current.generation) { setFailedCursor(after); setError(true); }
     } finally {
       if (revision === requests.current.generation) {
         busyRef.current = false;
@@ -151,7 +169,7 @@ function EventTasks({ event, refreshKey, onInquiry, onCheckIn }: {
       <h3>{event.title}</h3>
       {busy && <p role="status">返信・受付状況を読み込んでいます。</p>}
       {error && <p role="alert">返信・受付状況を取得できませんでした。{" "}
-        <button type="button" onClick={() => setAttempt(value => value + 1)}>再取得</button>
+        <button type="button" onClick={() => failedCursor ? void more(failedCursor) : setAttempt(value => value + 1)}>再取得</button>
       </p>}
       {page && (
         <>

@@ -1537,6 +1537,24 @@ try {
       assert.equal((await cancelled.ref.get()).get("isRead"),false);
       const receipts = await db.collection("eventEmailReceipts").where("uid","==",uid).get();
       assert.deepEqual(receipts.docs.map(doc => doc.get("state")).sort(),["accepted","rejected"]);
+      const transient = await notice("preflight","event_cancelled");
+      const {adminAuth} = requireFunctions("./lib/lib/firebaseAdmin.js");
+      const originalGetUser = adminAuth.getUser;
+      let reads = 0, sends = 0;
+      try {
+        adminAuth.getUser = async function(...args) {
+          if (++reads === 2) throw new Error("temporary preflight failure");
+          return originalGetUser.apply(this,args);
+        };
+        const accept = async () => { sends++; return true; };
+        await assert.rejects(deliverEventEmail(transient,context,accept), /preflight/);
+        assert.equal(sends,0);
+        await deliverEventEmail(transient,context,accept);
+        await deliverEventEmail(transient,context,accept);
+        assert.equal(sends,1);
+      } finally {
+        adminAuth.getUser = originalGetUser;
+      }
       const limited = await notice("rate-limited","event_cancelled");
       let retries = 0;
       const throttle = async () => { retries++; return "rateLimited"; };

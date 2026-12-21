@@ -306,12 +306,11 @@ async function manageRecruitment(
   const snap = await tx.get(ref);
   const rosterRevision = snap.get("revision") ?? revisionOf(snap);
   const targets: string[] = snap.get("targets") ?? [];
-  const open =
-    Date.now() <
-    Math.min(
-      event.startAt?.toMillis() ?? 0,
-      event.applicationDeadline?.toMillis() ?? Infinity,
-    );
+  const closesAt = Math.min(
+    event.startAt?.toMillis() ?? 0,
+    event.applicationDeadline?.toMillis() ?? Infinity,
+  );
+  const open = Date.now() < closesAt;
   const action = input.action;
   if (!owner) {
     const ownerId = event.createdBy as string;
@@ -343,7 +342,7 @@ async function manageRecruitment(
         await tx.get(ref.collection("declined").doc(uid)) :
         null;
       return {
-        eligible, following, open, applicationStatus,
+        eligible, following, open, closesAt, applicationStatus,
         declined: response?.exists === true,
         organizer: event.organizationName ?? event.title,
 
@@ -422,9 +421,10 @@ async function manageRecruitment(
         (await tx.get(recruitment(previous))).get("targets") ?? [];
       return {targets: await consentingStudents(tx, previousTargets, uid)};
     }
-    if (!Array.isArray(next) || next.length > 100) return invalid();
+    if (!Array.isArray(next) || next.length > 1000) return invalid();
     next = [...new Set(next.map(requiredDocumentId))];
     const requested = next as string[];
+    if (requested.length > 100) return invalid();
     const valid = (await consentingStudents(tx, requested, uid))
       .filter((id) => id !== uid);
     if (valid.length !== requested.length) {
@@ -464,23 +464,6 @@ async function manageRecruitment(
   const missing = eligible.filter(
     (id) => !byPerson.has(id) && !declines.has(id),
   );
-  if (action === "recruitmentList") {
-    return {
-      revision: rosterRevision, targets: eligible,
-      applied,
-      notComing,
-      missing: missing.length,
-      preview: missing,
-      open,
-    };
-  }
-  if (!open) return deny();
-  if (!Array.isArray(input.preview) ||
-    missing.some((id) => !input.preview.includes(id))) {
-    throw new HttpsError(
-      "aborted", "再案内の対象が増えました。対象を再取得して確認してください。",
-    );
-  }
   const day = tokyoDay(Date.now());
   const delivery = missing.map((id) => ({
     id,
@@ -491,6 +474,25 @@ async function manageRecruitment(
   const old = delivery.length ?
     await tx.getAll(...delivery.map((d) => d.ref)) :
     [];
+  if (action === "recruitmentList") {
+    const tomorrow = Date.parse(day + "T00:00:00+09:00") + 86400_000;
+    return {
+      revision: rosterRevision, targets: eligible,
+      applied,
+      notComing,
+      missing: missing.length,
+      preview: missing, closesAt, tomorrow,
+      available: old.filter((d) => !d.exists).length,
+      open,
+    };
+  }
+  if (!open) return deny();
+  if (!Array.isArray(input.preview) ||
+    missing.some((id) => !input.preview.includes(id))) {
+    throw new HttpsError(
+      "aborted", "再案内の対象が増えました。対象を再取得して確認してください。",
+    );
+  }
   const history = deliveryRecord(eventId, "recruitment", eventId, day);
   const original = delivery.length ? await tx.get(history) : null;
   let sent = 0;
@@ -780,7 +782,19 @@ async function managePoll(
       throw new HttpsError("aborted", "予約が変更されました。再取得してください。");
     }
     const reservation = randomUUID();
+    const previousJob = await tx.get(job);
+    const oldId = previousJob.get("reservation");
+    const prior = oldId ? await tx.get(deliveryRecord(
+      eventId, "pollReminder", id, "auto:" + oldId,
+    )) : null;
+    const finishPrevious = () => {
+      if (prior?.exists &&
+          ["running", "retrying"].includes(prior.get("state"))) {
+        tx.update(prior.ref, {state: at === null ? "cancelled" : "replaced"});
+      }
+    };
     if (at === null) {
+      finishPrevious();
       tx.update(ref, {
         reminderAt: FieldValue.delete(), reminderRevision: reservation,
         reminderResult: FieldValue.delete(),
@@ -795,6 +809,7 @@ async function managePoll(
         "invalid-argument", "回答期限の15分より前に通知を予約してください。",
       );
     }
+    finishPrevious();
     const scheduledAt = Timestamp.fromMillis(at);
     tx.update(ref, {
       reminderAt: scheduledAt, reminderRevision: reservation,
@@ -916,7 +931,11 @@ const processPollReminder = async (
         });
         return "deferred" as const;
       }
+      const answered = new Set((await tx.get(
+        ref.collection("pollResponses").select(),
+      )).docs.map((d) => d.id));
       const recipients = (await roster(tx, eventId))
+        .filter((app) => !answered.has(app.uid))
         .filter((app) => canReadPoll(poll.get("audience"), app.status))
         .map((app) => app.uid);
       tx.update(job.ref, {
@@ -1049,7 +1068,9 @@ const deliverPoll = async (delivery: PollDelivery) => {
   }
   await db.runTransaction(async (tx) => {
     const [current, row] = await tx.getAll(poll, history);
-    if (!row.exists) return;
+    if (!row.exists || ["cancelled", "replaced"].includes(row.get("state"))) {
+      return;
+    }
     const deadline = current.get("deadline")?.toMillis() ?? 0;
     tx.update(history, {
       state: deadline <= Date.now() ? "expired" : "complete",

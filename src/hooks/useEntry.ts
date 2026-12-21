@@ -165,6 +165,13 @@ export function useEntry(
     };
   }, [uid, attempt]);
   return {
+    openApplicationNotice: (id:string) => {
+      if (!uid) return;
+      pending.current = {owner:uid, entry:{kind:"notification",id}};
+      setTarget(null);
+      setFailed(false);
+      retry(n => n + 1);
+    },
     arrival: target?.application.studentId === uid ? target : null,
     failed: !!uid && failed,
     retry: () => {setFailed(false); retry(n => n + 1);},

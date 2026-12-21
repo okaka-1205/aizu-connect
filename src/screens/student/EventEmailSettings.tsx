@@ -97,6 +97,7 @@ export function EventEmailSettings({ onChannelChange, onDirty }: {
       {loading && settings && <p role="status">メール通知設定を再取得中です。</p>}
       {error && <p role="alert">{error}{" "}
         <button type="button" onClick={() => {
+          if (changed && !window.confirm("未保存のメール通知設定を破棄して最新の設定を取得しますか？")) return;
           setLoading(true);
           setNotice("");
           setError("");

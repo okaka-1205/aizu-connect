@@ -1,3 +1,4 @@
+import { useDeadline } from "../../hooks/useDeadline";
 import { sourceLabel } from "../../lib/sourceLabel";
 import { useQuestionnaireOperation } from "../../hooks/useQuestionnaireOperation";
 import { useEffect, useRef, useState } from "react";
@@ -17,7 +18,7 @@ type Recruitment = {
   notComing: number;
   missing: number;
   preview: string[];
-  open: boolean;
+  open: boolean; closesAt?: number; tomorrow?: number; available?: number;
 };
 export function RecruitmentRoster({
   eventId,
@@ -44,7 +45,13 @@ export function RecruitmentRoster({
     rosterDraft && rosterDraft.revision !== (settings?.revision ?? null);
   const targets = targetDraft ?? settings?.targets.join("\n") ?? "";
   const [followersDone, setFollowersDone] = useState(false);
-  const rosterFull = new Set(targets.split(/\s+/).filter(Boolean)).size >= 100;
+  const ids = targets.split(/\s+/).filter(Boolean);
+  const unique = [...new Set(ids)];
+  const rosterFull = unique.length >= 100;
+  const closed = useDeadline(settings?.closesAt);
+  const tomorrow = useDeadline(settings?.tomorrow);
+  const accepting = !!settings?.open && !closed;
+  const available = settings?.available ?? settings?.missing ?? 0;
   const [followersCursor, setFollowersCursor] = useState<string | null>(null);
   const [unimportedFollowers, setUnimportedFollowers] = useState<string[]>([]);
   const [previousId, setPreviousId] = useState("");
@@ -59,6 +66,9 @@ export function RecruitmentRoster({
       ? previousRoster.targets
       : undefined;
   const [rosterVersion, reloadRoster] = useState(0);
+  useEffect(() => {
+    if (tomorrow && accepting) reloadRoster(n => n + 1);
+  }, [tomorrow, accepting]);
   const { busy, error, notice, setError, run } = useQuestionnaireOperation(
     "",
     () => reloadRoster((n) => n + 1),
@@ -88,12 +98,13 @@ export function RecruitmentRoster({
   return (
     <details>
       <summary>募集対象と未回答者への案内</summary>
+      {settings && !accepting && <p role="status">募集受付は終了しました。</p>}
       {busy && <p role="status">募集対象を処理しています。</p>}
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       <button
         type="button"
-        disabled={busy || !settings?.open || rosterFull || followersDone}
+        disabled={busy || !accepting || rosterFull || followersDone}
         onClick={() =>
           void run(async () => {
             const result = unimportedFollowers.length
@@ -122,7 +133,9 @@ export function RecruitmentRoster({
       >
         次回案内を希望した人を取り込む
       </button>
-      {rosterFull && (
+      <p>対象 {unique.length}人（重複 {ids.length - unique.length}行を除外）</p>
+      {unique.length > 100 && <p role="alert">上限を{unique.length - 100}人超えています。</p>}
+      {unique.length === 100 && (
         <p>上限の100人です。対象を減らすと続きから取り込めます。</p>
       )}
       {!!unimportedFollowers.length && (
@@ -148,14 +161,14 @@ export function RecruitmentRoster({
         eventId={eventId}
         events={previous}
         targets={targets}
-        disabled={busy || !settings?.open}
+        disabled={busy || !accepting}
         onAdd={setTargetDraft}
       />
       <label>
         募集案内用ID（1行に1人、100人まで）
         <textarea
           value={targets}
-          disabled={busy}
+          disabled={busy || closed || settings?.open === false}
           onChange={(e) => setTargetDraft(e.target.value)}
         />
       </label>
@@ -182,7 +195,7 @@ export function RecruitmentRoster({
         </label>
         <button
           type="button"
-          disabled={busy || !previousId || !settings?.open}
+          disabled={busy || !previousId || !accepting}
           onClick={() =>
             void run(async () => {
               const sourceId = previousId;
@@ -279,7 +292,7 @@ export function RecruitmentRoster({
       <button
         type="button"
         disabled={
-          busy || !rosterVerified || !!rosterConflict || !settings?.open
+          busy || unique.length > 100 || !rosterVerified || !!rosterConflict || !accepting
         }
         onClick={() =>
           void run(async () => {
@@ -289,7 +302,7 @@ export function RecruitmentRoster({
                 revision: rosterDraft
                   ? rosterDraft.revision
                   : settings?.revision,
-                targets: targets.trim().split(/\s+/).filter(Boolean),
+                targets: unique,
               },
             ).catch((error) => {
               if (error.code === "functions/failed-precondition") {
@@ -324,6 +337,8 @@ export function RecruitmentRoster({
           最新の対象の集計結果を確認できるまで再案内できません。
         </p>
       )}
+      {settings && accepting && rosterVerified && settings.missing > 0 && available === 0 &&
+        <p>本日は全員に案内済みです。翌日0時（日本時間）から再案内できます。</p>}
       {settings && rosterVerified && (
         <p>
           申込済み {settings.applied}人・不参加 {settings.notComing}
@@ -335,8 +350,8 @@ export function RecruitmentRoster({
         disabled={
           busy ||
           !rosterVerified ||
-          !settings?.open ||
-          !settings.missing ||
+          !accepting ||
+          !settings || !available ||
           targets !== settings.targets.join("\n")
         }
         onClick={() =>
@@ -345,12 +360,12 @@ export function RecruitmentRoster({
               preview: settings?.preview,
             });
             reloadRoster((n) => n + 1);
-            return r.sent + "人に案内しました。";
+            return r.sent ? r.sent + "人に案内しました。" : "本日新たに案内できる対象はいません。";
           })
         }
       >
         {rosterVerified
-          ? `未回答 ${settings?.missing ?? 0} 人に再案内`
+          ? `未回答 ${available} 人に再案内`
           : "未回答者に再案内"}
       </button>
       {settings && targets !== settings.targets.join("\n") && (
