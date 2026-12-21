@@ -390,6 +390,19 @@ test.describe("emulator-backed role flows", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog",{name:"E2E ページングイベント 30"})).toBeHidden();
   });
+  test("recruitment link opens even if the unread count fails", async ({page}, testInfo) => {
+    let failedCount = false;
+    await page.route("**/documents:runAggregationQuery*", async route => {
+      if (route.request().method() !== "POST" ||
+          !route.request().postData()?.includes("notifications")) return route.continue();
+      failedCount = true;
+      await route.abort("failed");
+    });
+    await login(page, studentEmail(testInfo.project.name), password, "/?join=event-e2e-pagination-29");
+    await expect.poll(() => failedCount).toBe(true);
+    await expect(page.getByRole("dialog", {name: "E2E ページングイベント 30"})).toBeVisible();
+  });
+
   test("#232 measures first applications and returning through the invitation link", async ({page}, testInfo) => {
     testInfo.setTimeout(120_000);
     const baseline = process.env.AIZU_RECRUITMENT_BASELINE === "true";

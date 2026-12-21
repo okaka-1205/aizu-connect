@@ -472,12 +472,12 @@ function App() {
   useEffect(() => setNotificationDraft(false), [activeStudentUid]);
   const { applications, applicationsPhase, retryApplications, hasMoreApplications, loadMoreApplications } =
     useStudentApplications(activeStudentUid);
-  const [readyStudentDataUid, setReadyStudentDataUid] = useState<string | null>(null);
+  const [settledStudentDataUid, setSettledStudentDataUid] = useState<string | null>(null);
   const {
     arrival, entryFailed, retryEntry, dismissEntry, consumedEntry, consumeArrival, contactNotice, pollNotice,
     closeContact, closePoll, openPoll, openContactNotification, openApplicationNotice, clearStudentDestinations,
   } = useStudentEntry(activeStudentUid,
-    readyStudentDataUid === activeStudentUid && appUser?.termsVersion===TERMS_VERSION &&
+    settledStudentDataUid === activeStudentUid && appUser?.termsVersion===TERMS_VERSION &&
     appUser.privacyVersion===PRIVACY_VERSION && appUser.eligibilityConfirmedAt
       ? activeStudentUid : null,
     {
@@ -595,7 +595,7 @@ function App() {
   );
 
   useEffect(() => {
-    setReadyStudentDataUid(null);
+    setSettledStudentDataUid(null);
     if (!activeStudentUid) {
       setEvents([]);
       setSavedEventIds([]);
@@ -614,11 +614,13 @@ function App() {
     }
     let cancelled = false;
     void loadProductData(activeStudentUid, () => cancelled)
-      .then(() => {
-        if (!cancelled) setReadyStudentDataUid(activeStudentUid);
-      })
       .catch((error) => {
         if (!cancelled) setMessage(getFirebaseErrorMessage(error), "error");
+      })
+      .finally(() => {
+        // Wait for the initial list to settle so it cannot overwrite the linked
+        // event. Entry links fetch their own records even if the list failed.
+        if (!cancelled) setSettledStudentDataUid(activeStudentUid);
       });
     return () => { cancelled = true; };
   }, [activeStudentUid, setMessage, loadProductData, setSavedSearches]);
