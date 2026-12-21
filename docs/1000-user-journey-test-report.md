@@ -353,3 +353,23 @@ npm --prefix functions run build
   --config firebase.event-peak.json --project demo-aizu-connect-event-peak --only firestore \
   'FUNCTIONS_EMULATOR=true ./scripts/run-with-node24.sh node functions/scripts/verify-separated-application-lifecycle.mjs'
 ```
+
+### チャット人数の自動集計と再試行
+
+Firestore Emulatorで、メンバーの変更と処理待ちジョブを同じトランザクションで保存し、ローカルのワーカーが自動で処理する構成を試しました。ジョブはルームとは別の場所に置き、メンバー変更時にはルーム本体を書き換えません。ワーカーは `count()` で実際のメンバー行を集計し、集計結果とジョブ完了を同じトランザクションで保存します。 [Firestoreの集計クエリ](https://firebase.google.com/docs/firestore/query-data/aggregation-queries)
+
+| 試験 | 結果 |
+| --- | --- |
+| 古い集計が新しい集計より後に完了 | 3回とも古い結果を破棄。メンバー削除後の1人が古い集計の2人に戻らなかった |
+| 最初の実行で一時失敗 | 3回とも2回目の自動処理で反映 |
+| 集計の保存後に応答喪失、同じメンバー変更を再配送 | 3回とも完了済みジョブを再開せず、最後の人数は実際の3人と一致 |
+| ジョブ取得直後にワーカー終了 | 期限後に別ワーカーが2回目の処理を実行し、人数が実際の2人に一致 |
+| 未処理ジョブを残したままルームを削除 | ジョブでルームが復元されなかった。同じIDに作り直したルームにも古いジョブが反映されず、新しいジョブだけが反映された |
+
+人数はジョブ実行まで遅れて反映されます。試験ではローカルのポーリングと短い再試行間隔を使いました。Cloud Functionsの実際の配送やスケジュール、恒久障害の扱い、集中時の読み書き量は未検証です。 [Cloud Functionsの再試行](https://firebase.google.com/docs/functions/retries)
+
+```sh
+./scripts/run-with-node24.sh npx -y firebase-tools@15.36.0 emulators:exec \
+  --config firebase.event-peak.json --project demo-aizu-connect-event-peak --only firestore \
+  './scripts/run-with-node24.sh node functions/scripts/verify-chat-member-count-retries.mjs'
+```
