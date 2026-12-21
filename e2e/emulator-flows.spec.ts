@@ -1082,7 +1082,13 @@ test.describe("emulator-backed role flows", () => {
     const confirmed = page.getByRole("checkbox", {name:"参加が確定したとき"});
     await confirmed.check();
     await save.click();
-    await page.getByRole("button", {name:"設定を再取得",exact:true}).click();
+    const reloadSettings = page.getByRole("button", {name:"設定を再取得",exact:true});
+    page.once("dialog", dialog => dialog.dismiss());
+    await reloadSettings.click();
+    await expect(confirmed).toBeChecked();
+    await expect(save).toBeEnabled();
+    page.once("dialog", dialog => dialog.accept());
+    await reloadSettings.click();
     await expect(confirmed).toBeDisabled();
     await expect(save).toBeDisabled();
     reload.resolve();

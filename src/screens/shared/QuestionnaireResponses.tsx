@@ -119,7 +119,13 @@ export function QuestionnaireDelivery({
     );
     const link = document.createElement("a");
     link.href = url;
-    link.download = "追加アンケート.csv";
+    const date = current.startAt
+      ? new Date(current.startAt + 9 * 3600000).toISOString().slice(0, 10)
+      : "日付未定";
+    const safeTitle = Array.from(current.title.normalize("NFKC")
+      .replace(/[\\/:*?"<>|]|\p{C}/gu, "_").trim()).slice(0, 32).join("");
+    link.download = [date, safeTitle || "追加アンケート",
+      current.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 8)].join("_") + ".csv";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }

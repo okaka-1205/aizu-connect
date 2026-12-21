@@ -58,26 +58,29 @@ export function InvitationPreference({ uid }: { uid: string }) {
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [prefAttempt, retryPref] = useState(0);
+  const [listAttempt, retryList] = useState(0);
+  const [prefFailed, setPrefFailed] = useState(false);
+  const [listPhase, setListPhase] = useState<"loading"|"failed"|"ready">("loading");
   useEffect(() => {
     let current = true;
-    void request<Subscription[]>("recruitmentSubscriptions").then((rows) => {
-      if (current) setSubscriptions(rows);
-    }).catch(() => {
-      if (current) setError("次回案内の希望一覧を読み込めませんでした。");
-    });
-    void request<{ enabled: boolean }>("preferences")
-      .then((r) => {
-        if (current) setEnabled(r.enabled);
-      })
-      .catch(() => {
-        if (current) setError("募集案内の設定を読み込めませんでした。");
-      });
-    return () => {
-      current = false;
-    };
-  }, [uid]);
+    void request<Subscription[]>("recruitmentSubscriptions").then(rows => {
+      if (current) { setSubscriptions(rows); setListPhase("ready"); }
+    }).catch(() => { if (current) setListPhase("failed"); });
+    return () => {current = false;};
+  }, [uid, listAttempt]);
+  useEffect(() => {
+    let current = true;
+    void request<{enabled:boolean}>("preferences")
+      .then(r => {if (current) setEnabled(r.enabled);})
+      .catch(() => {if (current) setPrefFailed(true);});
+    return () => {current = false;};
+  }, [uid, prefAttempt]);
   return (
     <div className="event-tool">
+      {prefFailed ? <p role="alert">募集案内の設定を読み込めませんでした。
+        <button type="button" onClick={() => {setPrefFailed(false); retryPref(n => n+1);}}>募集案内の設定を再取得</button>
+      </p> : enabled === undefined && <p role="status">募集案内の設定を確認中です。</p>}
       <label>
         <input
           type="checkbox"
@@ -108,6 +111,11 @@ export function InvitationPreference({ uid }: { uid: string }) {
         </label>
       )}
       {enabled && <p>案内を受け取りたい主催者にIDを共有してください。</p>}
+      {listPhase === "loading" && <p role="status">次回案内の希望先を確認中です。</p>}
+      {listPhase === "failed" && <p role="alert">次回案内の希望一覧を読み込めませんでした。
+        <button type="button" onClick={() => {setListPhase("loading"); retryList(n => n+1);}}>希望一覧を再取得</button>
+      </p>}
+      {listPhase === "ready" && !subscriptions.length && <p>次回案内を希望している主催者はありません。</p>}
       {subscriptions.length > 0 && (
         <div className="event-tool-stack">
           <strong>次回案内を希望している主催者</strong>

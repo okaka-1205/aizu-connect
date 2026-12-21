@@ -344,7 +344,7 @@ export function AuthScreen(props: {
                       />
                     </Field>
                     <div className="form-grid">
-                      <Field label="学科">
+                      <Field label="学科（任意）">
                         <input
                           maxLength={80}
                           value={props.department}
@@ -359,14 +359,15 @@ export function AuthScreen(props: {
                           max={6}
                           type="number"
                           required
-                          value={props.grade}
+                          value={props.grade || ""}
                           onChange={(event) =>
                             props.setGrade(Number(event.target.value))
                           }
                         />
                       </Field>
                     </div>
-                    <Field label="興味分野">
+                    <p>任意項目は登録後にプロフィールから追加できます。</p>
+                    <Field label="興味分野（任意）">
                       <input
                         maxLength={200}
                         value={props.interestText}
