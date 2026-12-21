@@ -96,6 +96,7 @@ export type AizuEvent = {
   contactMethod?: string;
   applicationQuestions?: ApplicationQuestion[];
   organizationName: string;
+  smokeTestOnly?: boolean;
   status:
     | "published"
     | "pending_review"

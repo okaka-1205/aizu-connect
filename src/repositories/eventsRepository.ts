@@ -60,9 +60,9 @@ export const fetchPublishedEventPage = async (
   );
   const documents = snapshot.docs.slice(0, EVENT_PAGE_SIZE);
   return {
-    events: documents.map(
-      (document) => ({ id: document.id, ...document.data() }) as AizuEvent,
-    ),
+    events: documents
+      .filter((document) => document.get("smokeTestOnly") !== true)
+      .map((document) => ({ id: document.id, ...document.data() }) as AizuEvent),
     cursor: documents.at(-1) ?? null,
     hasMore: snapshot.size > EVENT_PAGE_SIZE,
   };
