@@ -532,8 +532,10 @@ function App() {
   const detailStatus = selectedEventId ? pollStatusByEvent.get(selectedEventId) : undefined;
   const detailKey = selectedEventId && detailStatus
     ? studentPollReadKey(selectedEventId, detailStatus) : undefined;
+  const showDetailCount = !!detailKey && (activeTab === "search" ||
+    (activeTab === "home" && !pollKeys.includes(detailKey)));
   const detail = usePollEventReads(activeStudentUid,
-    detailKey ? [detailKey] : [], !!detailKey && activeTab !== "home",
+    detailKey ? [detailKey] : [], showDetailCount && !pollNotice,
     loadStudentPollEvents, openedPollKey);
   const markingRead = useRef(new Set<string>());
   const markOpened = async (id?:string) => {
@@ -1544,7 +1546,7 @@ function App() {
               openEventChat,
               onManageEvent: () => setIsCreatorDashboardOpen(true),
               canOpenEventPolls,
-              pendingPollCount: (eventId: string) => pendingPolls.filter(poll => poll.eventId === eventId && poll.deadline > Date.now()).length,
+              pendingPollCount: (eventId: string) => (showDetailCount ? detail.items : pendingPolls).filter(poll => poll.eventId === eventId && poll.deadline > Date.now()).length,
 
               requestApplication: openApplicationDialog,
               isActionLoading,

@@ -123,7 +123,6 @@ export function EventContacts({
           if (!current) return;
           setResult(value);
           setNoticePhase("ready");
-
         })
         .catch(() => {
           if (current) setNoticePhase("error");

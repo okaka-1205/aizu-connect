@@ -529,12 +529,15 @@ const readNotices = async (ctx: Context) => {
       const receipts = page.length ? await tx.getAll(
         ...page.map((person) => confirmations.doc(person.uid)),
       ) : [];
+      const own = receipts.find((r) => r.id === uid);
+      const confirmed = own?.exists ?? (item.canConfirm &&
+        (await tx.get(confirmations.doc(uid))).exists);
       const pending = page.filter((_, i) => !receipts[i].exists)
         .map((p) => p.name);
       return {
         ...item, pending, checked: page.length,
         nextPerson: remaining.length > page.length ? page[49].uid : null,
-        confirmed: receipts.some((r) => r.id === uid && r.exists),
+        confirmed,
         count: targets.length,
         remindedToday: post.remindedDay === dayKey(),
       };
