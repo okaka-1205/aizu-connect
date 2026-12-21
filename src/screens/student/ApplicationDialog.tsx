@@ -1,3 +1,4 @@
+import { useDeadline } from "../../hooks/useDeadline";
 import {
   CalendarDays,
   Check,
@@ -61,7 +62,8 @@ export function ApplicationDialog({
   const hasQuestions = (event.applicationQuestions?.length ?? 0) > 0;
   const steps: (1 | 2 | 3)[] = hasQuestions ? [1, 2, 3] : [1, 3];
   const stepIndex = steps.indexOf(applicationStep);
-  const closed = applicationClosed(event);
+  const closed = useDeadline(Math.min(event.startAt?.toMillis() ?? Infinity,
+    event.applicationDeadline?.toMillis() ?? Infinity)) || applicationClosed(event);
   const changed = reviewedRevision !== (event.revision ?? 0);
   const reviewChanges = () => {
     setConsentAccepted(false);
@@ -112,14 +114,11 @@ export function ApplicationDialog({
   );
   const requiresSensitiveInfoConsent =
     accessibilityNeeds.trim().length > 0 || hasSensitiveQuestionAnswer;
-  const hasEnteredDetails = Boolean(
-    participantMessage.trim() ||
-    accessibilityNeeds.trim() ||
-    emergencyContact.trim() ||
-    Object.values(customAnswers).some(
-      (value) => value === true || String(value).trim(),
-    ),
-  );
+  const [initial] = useState({participantMessage, accessibilityNeeds, emergencyContact, customAnswers});
+  const hasEnteredDetails = participantMessage !== initial.participantMessage ||
+    accessibilityNeeds !== initial.accessibilityNeeds || emergencyContact !== initial.emergencyContact ||
+    [...new Set([...Object.keys(initial.customAnswers), ...Object.keys(customAnswers)])]
+      .some(id => (customAnswers[id] ?? "") !== (initial.customAnswers[id] ?? ""));
   const requestClose = () => {
     if (isSubmitting) return;
     if (hasEnteredDetails) {
@@ -282,7 +281,7 @@ export function ApplicationDialog({
                       : ""
                 }
                 aria-current={applicationStep === step ? "step" : undefined}
-                onClick={() => moveToStep(step)}
+                disabled={isSubmitting} onClick={() => moveToStep(step)}
               >
                 <span>{index + 1}</span>
                 {step === 1 ? "内容" : step === 2 ? "回答" : "確認"}
@@ -290,6 +289,8 @@ export function ApplicationDialog({
             ))}
           </nav>}
 
+          {isSubmitting && <p role="status">送信結果を確認中です。</p>}
+          <fieldset disabled={isSubmitting} style={{display:"contents"}}>
           <section data-application-step="1" aria-label="募集内容" tabIndex={-1} hidden={!simple && applicationStep !== 1}>
             <div className="application-event-summary">
               <strong>{event.title}</strong>
@@ -490,6 +491,7 @@ export function ApplicationDialog({
             </label>
           </section>
 
+          </fieldset>
           {closed && <p className="form-hint-error" role="status">申込・訂正の受付を終了しました。</p>}
           {error && <p className="form-hint-error" role="alert">{error}</p>}
           <div className="report-dialog-actions application-dialog-actions">
@@ -506,7 +508,7 @@ export function ApplicationDialog({
               <button
                 className="text-button"
                 type="button"
-                onClick={() => moveToStep(steps[stepIndex - 1] ?? 1)}
+                disabled={isSubmitting} onClick={() => moveToStep(steps[stepIndex - 1] ?? 1)}
               >
                 <ChevronLeft size={16} />
                 戻る
@@ -516,7 +518,7 @@ export function ApplicationDialog({
               <button
                 className="primary-action"
                 type="button"
-                onClick={() => moveToStep(steps[stepIndex + 1] ?? 3)}
+                disabled={isSubmitting} onClick={() => moveToStep(steps[stepIndex + 1] ?? 3)}
               >
                 次へ
                 <ChevronRight size={16} />

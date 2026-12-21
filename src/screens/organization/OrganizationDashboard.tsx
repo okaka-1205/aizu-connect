@@ -137,7 +137,7 @@ export function OrganizationDashboard({
   const [events, setEvents] = useState<AizuEvent[]>([]);
   const { eventSearch, setEventSearch, eventStatusFilter, setEventStatusFilter, eventSort,
     setEventSort, eventListRef, visibleEvents, eventPageCount, eventPage, eventPageStart, resetEventPage,
-    pagedEvents, eventCounts, changeEventPage, returnToEventList,
+    pagedEvents, eventCounts, countsTime, refreshCounts, changeEventPage, returnToEventList,
     rememberEventListPosition, clearEventListPosition,
   } = useManagedEventList(appUser.uid, events, activeView === "events");
   const [eventQueryLimit, setEventQueryLimit] = useState(50);
@@ -826,6 +826,11 @@ export function OrganizationDashboard({
                   <option value="newest">作成が新しい順</option>
                 </select>
               </div>
+              {!!pagedEvents.length && <div className="event-tool-row">
+                <button type="button" onClick={refreshCounts}>申込人数を更新</button>
+                <span role="status">{eventCounts === "error" ? "取得失敗。もう一度更新してください。" :
+                  countsTime ? "集計時刻 " + new Date(countsTime).toLocaleTimeString("ja-JP") : "集計中…"}</span>
+              </div>}
               <div
                 className="role-list managed-event-list"
                 ref={eventListRef}

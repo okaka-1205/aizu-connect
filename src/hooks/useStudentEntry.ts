@@ -63,11 +63,15 @@ export function useStudentEntry(
     return true;
   };
 
-  const {arrival,failed,retry,dismiss} = useEntry(readyUid, {
+  const {arrival,failed,retry,dismiss,openApplicationNotice} = useEntry(readyUid, {
     ...actions,
     openNotice: item => openContactNotification(item,item.id),
   });
   return {
+    openApplicationNotice: (id:string) => {
+      setConsumed(undefined);
+      openApplicationNotice(id);
+    },
     arrival, entryFailed:failed, retryEntry:retry, dismissEntry:dismiss,
     consumedEntry: consumed?.uid === uid ? consumed.applicationId : undefined,
     consumeArrival: () => {

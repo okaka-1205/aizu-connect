@@ -79,7 +79,13 @@ async function wave(name, jobs, acceptedCode) {
   assert.equal(failures.length, 0, failures[0]?.error?.message ?? "Unexpected success");
 }
 
+// Same request volume and worker count, distributed across independent events.
+const spread = Array.from({length:concurrency}, (_, i) => eventId + "-spread-" + i);
+const template = (await event.get()).data();
+await Promise.all(spread.map(id => db.doc("events/" + id).set(template)));
 console.log("PEAK_SCENARIO " + JSON.stringify({ studentCount, concurrency, capacity }));
+await wave("application-distributed", students.map((uid,i) => () =>
+  invoke(submitApplication, uid, { eventId: spread[i % concurrency], consentAccepted: true })));
 await wave("application", students.map(uid => () =>
   invoke(submitApplication, uid, { eventId, consentAccepted: true })));
 const initial = (await roster()).docs;

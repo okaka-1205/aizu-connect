@@ -93,10 +93,17 @@ export const logScheduledDelivery = (
 
 export const logTransportOutcome = (
   operation: "email_delivery" | "push_delivery",
-  outcome: "accepted" | "rejected" | "unconfirmed" | "expired" | "skipped",
+  outcome: "preflightFailed" |
+    "accepted" | "rejected" | "unconfirmed" | "expired" | "skipped",
   startedAt: number,
-) => logResult(operation, outcome === "rejected" ? "failed" : outcome,
-  startedAt, outcome === "rejected" ? "provider-rejected" : undefined);
+) => {
+  if (outcome === "preflightFailed") {
+    logResult(operation, "failed", startedAt, "preflight-failed");
+    return;
+  }
+  logResult(operation, outcome === "rejected" ? "failed" : outcome,
+    startedAt, outcome === "rejected" ? "provider-rejected" : undefined);
+};
 
 export const questionnaireOperation = (request: CallableRequest) => {
   switch (request.data?.action) {

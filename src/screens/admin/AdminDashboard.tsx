@@ -70,10 +70,13 @@ export function AdminDashboard({ onLogout }: { onLogout: () => void }) {
     hasMorePendingEvents,
     hasMorePendingUsers,
     hasMorePendingReports,
+    reportPageStatus,
+    retryReports,
     hasMoreDeletionRequests,
     setManagedUserQueryLimit,
     setManagedEventQueryLimit,
-    hasMoreManagedUsers,
+    userPageStatus,
+    retryUsers,
     hasMoreManagedEvents,
     setAuditLogQueryLimit,
     hasMoreAuditLogs,
@@ -529,7 +532,7 @@ export function AdminDashboard({ onLogout }: { onLogout: () => void }) {
           }
         />
       </section>
-      <section className="role-card admin-report-card">
+      <section className="role-card admin-report-card" aria-busy={reportPageStatus === "loading"}>
         <div className="role-card-head">
           <div>
             <p className="eyebrow">未対応</p>
@@ -537,7 +540,7 @@ export function AdminDashboard({ onLogout }: { onLogout: () => void }) {
           </div>
           <Flag size={20} />
         </div>
-        {visiblePendingReports.length === 0 ? (
+        {visiblePendingReports.length === 0 && (reportPageStatus === "loading" || reportPageStatus === "error") ? null : visiblePendingReports.length === 0 ? (
           <EmptyRoleState text="確認が必要な通報はありません。" />
         ) : (
           <div
@@ -634,16 +637,23 @@ export function AdminDashboard({ onLogout }: { onLogout: () => void }) {
             ))}
           </div>
         )}
-        <QueuePagination
-          label="通報"
-          loadedCount={pendingReports.length}
-          pageSize={50}
-          hasMore={hasMorePendingReports}
-          disabled={isLoading}
-          onLoadMore={() =>
-            setPendingReportQueryLimit((current) => current + 50)
-          }
-        />
+        {reportPageStatus === "loading" ? (
+          <p role="status">通報を読み込んでいます…</p>
+        ) : reportPageStatus === "error" ? (
+          <div role="alert">
+            通報を取得できませんでした。
+            <button type="button" onClick={retryReports}>通報を再読み込み</button>
+          </div>
+        ) : (
+          <QueuePagination
+            label="通報"
+            loadedCount={pendingReports.length}
+            pageSize={50}
+            hasMore={hasMorePendingReports}
+            disabled={isLoading}
+            onLoadMore={() => setPendingReportQueryLimit(current => current + 50)}
+          />
+        )}
       </section>
       <div className="role-grid admin-operations-grid">
         <section className="role-card">
@@ -677,6 +687,7 @@ export function AdminDashboard({ onLogout }: { onLogout: () => void }) {
             className={`role-list admin-compact-list admin-scroll-list ${
               visibleManagedUsers.length > 10 ? "is-scrollable" : ""
             }`}
+            aria-busy={userPageStatus === "loading"}
             role={visibleManagedUsers.length > 10 ? "region" : undefined}
             aria-label={
               visibleManagedUsers.length > 10 ? "ユーザー管理一覧" : undefined
@@ -684,7 +695,11 @@ export function AdminDashboard({ onLogout }: { onLogout: () => void }) {
             tabIndex={visibleManagedUsers.length > 10 ? 0 : undefined}
           >
             {visibleManagedUsers.length === 0 ? (
-              <EmptyRoleState text="条件に合うユーザーはいません。" />
+              userPageStatus === "complete" || userPageStatus === "more" ? (
+                <EmptyRoleState text={userPageStatus === "more"
+                  ? "読み込み済みの範囲に該当するユーザーはいません。"
+                  : "条件に合うユーザーはいません。"} />
+              ) : null
             ) : (
               visibleManagedUsers.map((user) => (
                 <div className="review-row" key={user.uid}>
@@ -771,7 +786,13 @@ export function AdminDashboard({ onLogout }: { onLogout: () => void }) {
               ))
             )}
           </div>
-          {hasMoreManagedUsers && (
+          {userPageStatus === "loading" && <p role="status">ユーザーを読み込んでいます。</p>}
+          {userPageStatus === "error" && (
+            <p role="alert">ユーザー管理データを取得できませんでした。
+              <button type="button" onClick={retryUsers}>ユーザーを再取得</button>
+            </p>
+          )}
+          {userPageStatus === "more" && (
             <button
               className="admin-load-more"
               type="button"

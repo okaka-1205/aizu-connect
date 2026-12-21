@@ -15,6 +15,9 @@ const call = <T,>(request: ContactRequest) =>
     "eventContact",
   )(request).then((r) => r.data);
 type Note = {
+  createdAt?: number;
+  checked?: number;
+  nextPerson?: string | null;
   id: string;
   text: string;
   audience: "applicants" | "confirmed";
@@ -28,6 +31,7 @@ type Note = {
   attachment?: { name: string; type: string };
 };
 type Notices = {
+  nextNotice?: string | null;
   title: string;
   manager: boolean;
   history: Note[];
@@ -85,6 +89,10 @@ export function EventContacts({
   const [retryThreads, refreshThreads] = useState(0);
   const [retryMessages, refreshMessages] = useState(0);
   type MessagePage = {revision:string|null;canBlock:boolean;title:string;startAt:number|null;replies:Reply[];next:string|null;nextNewer:string|null;focus:Reply|null;thread:Thread|null};
+  const focusNotice = useRef<HTMLElement>(null);
+  const [showAll, setShowAll] = useState(false);
+  const targetNotice = showAll ? undefined : noticeId;
+  const focused = useRef<string | undefined>(undefined);
   const focusReply = useRef<HTMLElement>(null);
   const [context, setContext] = useState<MessagePage>();
   const [older, setOlder] = useState<string | null>(null);
@@ -110,12 +118,11 @@ export function EventContacts({
     let current = true;
     if (view === "notices") {
       setNoticePhase("loading");
-      void call<Notices>({ eventId, action: "list", noticeId, personal: !manager })
+      void call<Notices>({ eventId, action: "list", noticeId: targetNotice, personal: !manager })
         .then((value) => {
           if (!current) return;
           setResult(value);
           setNoticePhase("ready");
-          if (start === "notices" && noticeId && value.history.some(note => note.id === noticeId)) opened();
         })
         .catch(() => {
           if (current) setNoticePhase("error");
@@ -147,7 +154,7 @@ export function EventContacts({
     return () => {
       current = false;
     };
-  }, [eventId, initialThread, manager, messageId, noticeId, retryMessages, showLatest, start, thread, version, view]);
+  }, [eventId, initialThread, manager, messageId, targetNotice, retryMessages, showLatest, start, thread, version, view]);
   useEffect(() => {
     if (view === "inquiries" && thread && context &&
       (!messageId || context.focus?.id === messageId)) threadViewed.current?.(thread);
@@ -179,6 +186,16 @@ export function EventContacts({
     focusReply.current?.scrollIntoView({block: "center"});
     focusReply.current?.focus({preventScroll: true});
   }, [context?.focus]);
+
+  useEffect(() => {
+    const article = focusNotice.current;
+    if (!article || !targetNotice || noticePhase !== "ready" ||
+        view !== "notices" || focused.current === targetNotice) return;
+    article.scrollIntoView({block:"center"});
+    article.focus({preventScroll:true});
+    focused.current = targetNotice;
+    opened();
+  }, [noticePhase, targetNotice, view, result]);
 
   const canDiscardDraft = () => (!body.trim() && !file) ||
     window.confirm("入力中の本文・添付を破棄しますか？");
@@ -433,13 +450,16 @@ export function EventContacts({
             )}
             <ReadFeedback phase={noticePhase} loading="お知らせを読み込み中です。"
               error="お知らせを取得できませんでした。"
-              empty={result?.history.length === 0 ? "お知らせはありません。" : undefined}
+              empty={result?.history.length === 0 && !result.nextNotice ? "お知らせはありません。" : undefined}
               onRetry={() => refreshMessages(n => n + 1)} />
             {result?.history.map((note) => (
-              <article className="event-tool-stack" key={note.id}>
+              <article className="event-tool-stack" key={note.id}
+                ref={note.id === targetNotice ? focusNotice : undefined}
+                tabIndex={-1}>
+                {note.createdAt && <time>{new Date(note.createdAt).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"})}（日本時間）</time>}
                 <strong>
                   {note.important ? "重要連絡" : "お知らせ"}
-                  {note.id === noticeId ? "（通知から表示）" : ""}
+                  {note.id === targetNotice ? "（通知から表示）" : ""}
                 </strong>
                 <small>
                   {note.audience === "confirmed"
@@ -482,10 +502,20 @@ export function EventContacts({
                   (result.manager && (
                     <>
                       <p>
-                        確認済み{" "}
-                        {(note.count ?? 0) - (note.pending?.length ?? 0)} /{" "}
-                        {note.count ?? 0} 人
+                        {note.nextPerson && "取得分の"}確認済み{" "}
+                        {(note.checked ?? note.count ?? 0) - (note.pending?.length ?? 0)} /{" "}
+                        {note.checked ?? note.count ?? 0} 人
                       </p>
+                      {note.nextPerson && <button type="button" disabled={pending || noticePhase==="loading"}
+                        onClick={() => void run(async () => {
+                          const data = await action<Notices>("list",{noticeId:note.id,afterPerson:note.nextPerson});
+                          const more = data.history[0];
+                          if (!more) throw new Error("お知らせを再取得してください。");
+                          setResult(current => current && current === result ? {...current,
+                            history:current.history.map(row => row.id !== note.id ? row : {...row,
+                              nextPerson:more.nextPerson, checked:(row.checked ?? 0)+(more.checked ?? 0),
+                              pending:[...row.pending ?? [], ...more.pending ?? []]})} : current);
+                        },false)}>確認状況をさらに取得（対象 {note.count}人）</button>}
                       {!!note.pending?.length && (
                         <details>
                           <summary>未確認の参加者</summary>
@@ -495,7 +525,7 @@ export function EventContacts({
                       <button
                         type="button"
                         disabled={
-                          pending || note.remindedToday || !note.pending?.length
+                          pending || !!note.nextPerson || note.remindedToday || !note.pending?.length
                         }
                         onClick={() =>
                           void run(async () => {
@@ -528,6 +558,13 @@ export function EventContacts({
                   )}
               </article>
             ))}
+            {targetNotice && <button type="button" onClick={() => setShowAll(true)}>お知らせ一覧へ</button>}
+            {result?.nextNotice && <button type="button" disabled={pending || noticePhase==="loading"}
+              onClick={() => void run(async () => {
+                const data = await action<Notices>("list",{afterNotice:result.nextNotice});
+                setResult(current => current && current === result ? {...current,
+                  nextNotice:data.nextNotice, history:[...current.history,...data.history]} : current);
+              },false)}>過去のお知らせをさらに読む</button>}
           </>
         )}
         {view === "inquiries" && (

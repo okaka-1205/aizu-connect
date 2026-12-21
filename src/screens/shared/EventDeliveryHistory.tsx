@@ -13,6 +13,7 @@ const labels = {
 };
 const states: Record<string, string> = {
   running: "処理中",
+  cancelled: "予約解除", replaced: "予約変更",
   retrying: "送信処理でエラー",
   complete: "作成処理完了",
   expired: "締切到達",
@@ -85,16 +86,18 @@ export function EventDeliveryHistory({ eventId, onOpenPoll, onOpenRecruitment }:
       {items?.length === 0 && <p>記録された配信はありません。</p>}
       {items?.map(item => {
         const notice = item.kind === "notice" || item.kind === "noticeReminder";
+        const reference = notice ? "案内番号 " + item.resourceId.slice(0, 8) : "";
         const recruitment = item.kind === "recruitment";
         const action = !canOpen ? undefined : notice ? () => setNoticeId(item.resourceId)
           : recruitment ? onOpenRecruitment : onOpenPoll && (() => onOpenPoll(item.resourceId));
         return (
           <article key={item.id} className="event-tool-stack">
             <strong>{labels[item.kind]}{item.title && ` · ${item.title}`}</strong>
+            {notice && <span>{reference}</span>}
             <p>{date.format(item.createdAt)} · {audiences[item.audience] ?? item.audience}</p>
             <p>通知作成 {item.sent}件 / 処理対象 {item.planned}人 · {states[item.state] ?? "状況不明"}</p>
             {item.confirmed !== null && <p>元のお知らせの確認 {item.confirmed}件</p>}
-            {action && <button type="button" onClick={action}>
+            {action && <button type="button" aria-label={notice ? "お知らせを開く · " + labels[item.kind] + " · " + reference + " · " + date.format(item.createdAt) : undefined} onClick={action}>
               {notice ? "お知らせを開く" : recruitment ? "募集案内を開く" : "アンケートを開く"}
             </button>}
           </article>

@@ -1217,9 +1217,7 @@ for (const variant of variantKeys) {
 
   const participantEventId = `event-e2e-participant-management-${variant}`;
   const participantApplicationId = `${participantEventId}_student-late-${variant}`;
-  batch.set(
-    db.doc(`events/${participantEventId}`),
-    eventDoc({
+  const managementEvent = eventDoc({
       title: `E2E 参加者管理 ${displayVariant}`,
       startAtLabel: checkInStartLabel,
       startAt: checkInStartTimestamp,
@@ -1227,9 +1225,8 @@ for (const variant of variantKeys) {
       endAt: checkInEndTimestamp,
       applicantCount: 1,
       ...organizationFields(variant),
-    }),
-  );
-  batch.set(db.doc(`eventApplications/${participantApplicationId}`), {
+    });
+  const managementApplicant = {
     id: participantApplicationId,
     eventId: participantEventId,
     eventTitle: `E2E 参加者管理 ${displayVariant}`,
@@ -1243,7 +1240,11 @@ for (const variant of variantKeys) {
     emergencyContact: "E2E緊急連絡先",
     consentAccepted: true,
     createdAt: timestamp,
-  });
+  };
+  batch.set(db.doc(`events/${participantEventId}`), managementEvent);
+  batch.set(db.doc(`eventApplications/${participantApplicationId}`), managementApplicant);
+  batch.set(db.doc(`testFixtures/${participantEventId}`), managementEvent);
+  batch.set(db.doc(`testFixtures/${participantApplicationId}`), managementApplicant);
   batch.set(db.doc(`chatRooms/${participantApplicationId}`), {
     id: participantApplicationId,
     roomType: "application",

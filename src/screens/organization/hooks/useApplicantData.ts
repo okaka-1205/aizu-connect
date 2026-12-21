@@ -75,6 +75,8 @@ type EventCounts = { id: string; confirmed: number; pending: number };
 export function useOrganizerEventCounts(uid: string, eventIds: string[]) {
   const scope = JSON.stringify(eventIds);
   const [state, setState] = useState<Load<EventCounts[]>>();
+  const [attempt, setAttempt] = useState(0);
+  const [updated, setUpdated] = useState<{scope:string; time:number}>();
   const ownerScope = JSON.stringify([uid, scope]);
   useEffect(() => {
     const events = JSON.parse(scope) as string[];
@@ -88,7 +90,10 @@ export function useOrganizerEventCounts(uid: string, eventIds: string[]) {
       if (document.hidden || loading) return;
       loading = true;
       void request({ eventIds: events }).then(({data}) => {
-        if (current) setState({scope: ownerScope, value: data});
+        if (current) {
+          setState({scope: ownerScope, value: data});
+          setUpdated({scope:ownerScope,time:Date.now()});
+        }
       }).catch(() => {
         if (current) setState({scope: ownerScope, value: "error"});
       }).finally(() => { loading = false; });
@@ -99,6 +104,10 @@ export function useOrganizerEventCounts(uid: string, eventIds: string[]) {
       current = false;
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [ownerScope, scope]);
-  return state?.scope === ownerScope ? state.value : undefined;
+  }, [ownerScope, scope, attempt]);
+  return {
+    counts: state?.scope === ownerScope ? state.value : undefined,
+    updatedAt: updated?.scope === ownerScope ? updated.time : undefined,
+    refreshCounts: () => setAttempt(n => n + 1),
+  };
 }

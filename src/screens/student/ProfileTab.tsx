@@ -459,7 +459,7 @@ export function ProfileTab({
             <Field label="学年">
               <input
                 type="number"
-                min={0}
+                min={1}
                 max={6}
                 value={grade > 0 ? grade : ""}
                 onChange={(event) => setGrade(Number(event.target.value))}

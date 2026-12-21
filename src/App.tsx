@@ -472,12 +472,12 @@ function App() {
   useEffect(() => setNotificationDraft(false), [activeStudentUid]);
   const { applications, applicationsPhase, retryApplications, hasMoreApplications, loadMoreApplications } =
     useStudentApplications(activeStudentUid);
-  const [readyStudentDataUid, setReadyStudentDataUid] = useState<string | null>(null);
+  const [settledStudentDataUid, setSettledStudentDataUid] = useState<string | null>(null);
   const {
     arrival, entryFailed, retryEntry, dismissEntry, consumedEntry, consumeArrival, contactNotice, pollNotice,
-    closeContact, closePoll, openPoll, openContactNotification, clearStudentDestinations,
+    closeContact, closePoll, openPoll, openContactNotification, openApplicationNotice, clearStudentDestinations,
   } = useStudentEntry(activeStudentUid,
-    readyStudentDataUid === activeStudentUid && appUser?.termsVersion===TERMS_VERSION &&
+    settledStudentDataUid === activeStudentUid && appUser?.termsVersion===TERMS_VERSION &&
     appUser.privacyVersion===PRIVACY_VERSION && appUser.eligibilityConfirmedAt
       ? activeStudentUid : null,
     {
@@ -529,6 +529,14 @@ function App() {
     activeStudentUid, pollKeys, activeTab === "home" && !pollNotice,
     loadStudentPollEvents, openedPollKey,
   );
+  const detailStatus = selectedEventId ? pollStatusByEvent.get(selectedEventId) : undefined;
+  const detailKey = selectedEventId && detailStatus
+    ? studentPollReadKey(selectedEventId, detailStatus) : undefined;
+  const showDetailCount = !!detailKey && (activeTab === "search" ||
+    (activeTab === "home" && !pollKeys.includes(detailKey)));
+  const detail = usePollEventReads(activeStudentUid,
+    detailKey ? [detailKey] : [], showDetailCount && !pollNotice,
+    loadStudentPollEvents, openedPollKey);
   const markingRead = useRef(new Set<string>());
   const markOpened = async (id?:string) => {
     const uid = activeStudentUid;
@@ -587,7 +595,7 @@ function App() {
   );
 
   useEffect(() => {
-    setReadyStudentDataUid(null);
+    setSettledStudentDataUid(null);
     if (!activeStudentUid) {
       setEvents([]);
       setSavedEventIds([]);
@@ -606,11 +614,13 @@ function App() {
     }
     let cancelled = false;
     void loadProductData(activeStudentUid, () => cancelled)
-      .then(() => {
-        if (!cancelled) setReadyStudentDataUid(activeStudentUid);
-      })
       .catch((error) => {
         if (!cancelled) setMessage(getFirebaseErrorMessage(error), "error");
+      })
+      .finally(() => {
+        // Wait for the initial list to settle so it cannot overwrite the linked
+        // event. Entry links fetch their own records even if the list failed.
+        if (!cancelled) setSettledStudentDataUid(activeStudentUid);
       });
     return () => { cancelled = true; };
   }, [activeStudentUid, setMessage, loadProductData, setSavedSearches]);
@@ -1318,6 +1328,7 @@ function App() {
   return (
     <PollSaved.Provider value={(eventId, id) => {
       const status = pollStatusByEvent.get(eventId);
+      if (status) detail.remove(studentPollReadKey(eventId, status), item => item.id === id);
       if (status) removePoll(studentPollReadKey(eventId, status), item => item.id === id);
     }}>
     <div className="app-shell">
@@ -1462,42 +1473,26 @@ function App() {
             }}
             onRead={async (notification) => {
               try {
-                if (!notification.isRead) {
-                  await updateDoc(doc(db, "notifications", notification.id), {
-                    isRead: true,
-                    readAt: serverTimestamp(),
-                  });
-                  setUnreadNotificationTotal((current) =>
-                    Math.max(0, current - 1),
-                  );
-                }
-                setNotifications((current) =>
-                  current.map((item) =>
-                    item.id === notification.id
-                      ? { ...item, isRead: true }
-                      : item,
-                  ),
-                );
-                if(openContactNotification(notification)) {
+                if (openContactNotification(notification, notification.id)) {
                   setIsNotificationOpen(false);
-                } else if (
-                  notification.targetType === "event" &&
-                  notification.targetId
-                ) {
-                  if (await openPublishedEvent(notification.targetId)) {
-                    setIsNotificationOpen(false);
-                  }
-                } else if (
-                  notification.targetType === "chat" &&
-                  notification.targetId
-                ) {
+                  return;
+                }
+                if (notification.targetType === "application" && notification.targetId) {
+                  setFocusSubmitted(undefined);
+                  setFocusedApplication(null);
+                  openApplicationNotice(notification.id);
+                  setIsNotificationOpen(false);
+                  return;
+                }
+                if (notification.targetType === "event" && notification.targetId) {
+                  if (!await openPublishedEvent(notification.targetId)) return;
+                  setIsNotificationOpen(false);
+                } else if (notification.targetType === "chat" && notification.targetId) {
                   setActiveRoomId(notification.targetId);
                   setActiveTab("messages");
                   setIsNotificationOpen(false);
-                } else if (notification.targetType === "application") {
-                  setActiveTab("activity");
-                  setIsNotificationOpen(false);
                 }
+                if (!notification.isRead) await markOpened(notification.id);
               } catch (error) {
                 setMessage(getFirebaseErrorMessage(error), "error");
               }
@@ -1553,7 +1548,7 @@ function App() {
               openEventChat,
               onManageEvent: () => setIsCreatorDashboardOpen(true),
               canOpenEventPolls,
-              pendingPollCount: (eventId: string) => pendingPolls.filter(poll => poll.eventId === eventId).length,
+              pendingPollCount: (eventId: string) => (showDetailCount ? detail.items : pendingPolls).filter(poll => poll.eventId === eventId && poll.deadline > Date.now()).length,
 
               requestApplication: openApplicationDialog,
               isActionLoading,
@@ -1591,7 +1586,7 @@ function App() {
               openEventChat,
               onManageEvent: () => setIsCreatorDashboardOpen(true),
               canOpenEventPolls,
-              pendingPollCount: (eventId: string) => pendingPolls.filter(poll => poll.eventId === eventId).length,
+              pendingPollCount: (eventId: string) => detail.items.filter(poll => poll.eventId === eventId && poll.deadline > Date.now()).length,
 
               requestApplication: openApplicationDialog,
               isActionLoading,

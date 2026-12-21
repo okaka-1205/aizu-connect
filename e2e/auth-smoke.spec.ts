@@ -13,6 +13,13 @@ test.describe("auth entry", () => {
     await expect(
       page.getByRole("button", { name: "アカウントを作成" }),
     ).toBeVisible();
+    const grade = page.getByLabel("学年", {exact:true});
+    await grade.clear();
+    await expect(grade).toHaveValue("");
+    await grade.press("2");
+    await expect(grade).toHaveValue("2");
+    await expect(page.getByLabel("学科（任意）")).not.toHaveAttribute("required","");
+    await expect(page.getByLabel("興味分野（任意）")).not.toHaveAttribute("required","");
     const legalConsent = page.getByRole("checkbox", {
       name: "利用規約とプライバシーポリシーに同意します",
     });

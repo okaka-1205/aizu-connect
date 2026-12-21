@@ -857,6 +857,7 @@ try {
     assert.deepEqual(copied.targets, [student]);
     assert.equal((await questionnaire(owner, "recruitmentList")).missing, 1);
     assert.equal((await questionnaire(owner, "recruitmentRemind", {preview: [student]})).sent, 1);
+    assert.equal((await questionnaire(owner, "recruitmentList")).available, 0);
     await questionnaire(student, "preferences", {enabled: false});
     assert.equal((await questionnaire(owner, "recruitmentRemind", {preview: [student]})).sent, 0);
   });
@@ -882,6 +883,37 @@ try {
     assert.equal((await contact(owner, "remind", {noticeId})).count, 0);
     await db.doc(staff(student)).update({status: "revoked"});
     assert.equal((await contact(student, "list")).history[0].confirmed, true);
+  });
+
+  await check("#326 #328 direct notices and bounded confirmation pages", async () => {
+    const eventId = "review-notice-pages";
+    await event(eventId,{status:"published"});
+    const batch = db.batch();
+    for(let n=0;n<53;n++){
+      const uid = "page-student-"+n;
+      batch.set(db.doc("eventApplications/"+eventId+"_"+uid),
+        {...application(eventId,uid,"confirmed"),studentName:uid});
+    }
+    for(let n=0;n<13;n++){
+      batch.set(db.doc("events/"+eventId+"/contactNotices/item-"+n),{
+        text:"notice-"+n,audience:"confirmed",requiresAck:true,important:false,
+        createdAt:Timestamp.fromMillis(1700000000000),
+      });
+    }
+    await batch.commit();
+    const list = args => invoke("eventContact",owner,{eventId,action:"list",...args});
+    const first = await list({});
+    assert.equal(first.history.length,10);
+    const next = await list({afterNotice:first.nextNotice});
+    assert.equal(new Set([...first.history,...next.history].map(row=>row.id)).size,13);
+    const noticeId = next.history[0].id;
+    const direct = await list({noticeId});
+    assert.deepEqual(direct.history.map(n=>n.id),[noticeId]);
+    const row = direct.history[0];
+    assert.equal(row.checked,50);
+    const last = (await list({noticeId,afterPerson:row.nextPerson})).history[0];
+    assert.equal(last.nextPerson,null);
+    assert.equal(new Set([...row.pending,...last.pending]).size,53);
   });
 
   const poll = {
@@ -953,8 +985,32 @@ try {
     await runPollReminders(Timestamp.fromMillis(scheduledAt - 1));
     const results = () => db.collection("notifications").where("targetId", "==", eventId).get();
     assert.equal((await results()).size, 2);
-    await runPollReminders(Timestamp.fromMillis(scheduledAt));
-    await runPollReminders(Timestamp.fromMillis(scheduledAt));
+    // #321 Freeze publication precisely between the queue claim and dispatch.
+    const run = db.runTransaction;
+    let paused = false;
+    try {
+      db.runTransaction = async function(...args) {
+        const result = await run.apply(this,args);
+        if (result?.eventId === eventId && result?.recipients && !paused) {
+          paused = true;
+          await db.doc("events/"+eventId).update({status:"draft"});
+        }
+        return result;
+      };
+      await runPollReminders(Timestamp.fromMillis(scheduledAt));
+    } finally {
+      db.runTransaction = run;
+      await db.doc("events/"+eventId).update({status:"published"});
+    }
+    assert.ok(paused);
+    assert.ok((await call(owner,"pollGet")).reminderAt);
+    assert.equal((await results()).size,2);
+    await runPollReminders(Timestamp.fromMillis(scheduledAt+900000));
+    await runPollReminders(Timestamp.fromMillis(scheduledAt+900000));
+    const deliveries = await db.collection("events/"+eventId+"/deliveryHistory").get();
+    const auto = deliveries.docs.find(row=>row.get("kind")==="pollReminder");
+    assert.equal(auto.get("planned"),1); // #323 exclude answered students.
+    assert.equal(auto.get("sent"),1);
     const reminders = (await results()).docs.filter(doc => doc.id.startsWith("poll_reminder_"));
     assert.deepEqual(reminders.map(doc => doc.get("recipientId")), [deputy]);
     assert.ok((await call(owner, "pollGet")).reminderSentAt);
@@ -1537,6 +1593,24 @@ try {
       assert.equal((await cancelled.ref.get()).get("isRead"),false);
       const receipts = await db.collection("eventEmailReceipts").where("uid","==",uid).get();
       assert.deepEqual(receipts.docs.map(doc => doc.get("state")).sort(),["accepted","rejected"]);
+      const transient = await notice("preflight","event_cancelled");
+      const {adminAuth} = requireFunctions("./lib/lib/firebaseAdmin.js");
+      const originalGetUser = adminAuth.getUser;
+      let reads = 0, sends = 0;
+      try {
+        adminAuth.getUser = async function(...args) {
+          if (++reads === 2) throw new Error("temporary preflight failure");
+          return originalGetUser.apply(this,args);
+        };
+        const accept = async () => { sends++; return true; };
+        await assert.rejects(deliverEventEmail(transient,context,accept), /preflight/);
+        assert.equal(sends,0);
+        await deliverEventEmail(transient,context,accept);
+        await deliverEventEmail(transient,context,accept);
+        assert.equal(sends,1);
+      } finally {
+        adminAuth.getUser = originalGetUser;
+      }
       const limited = await notice("rate-limited","event_cancelled");
       let retries = 0;
       const throttle = async () => { retries++; return "rateLimited"; };

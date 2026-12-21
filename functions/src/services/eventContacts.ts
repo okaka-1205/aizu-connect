@@ -484,19 +484,25 @@ const selectedNotice = async (ctx: Context) => {
 const readNotices = async (ctx: Context) => {
   const {tx, uid, manager, eventId, status, input} = ctx;
   const roster = manager ? await people(ctx) : [];
-  const docs = await tx.get(
-    notices(eventId).orderBy("createdAt", "desc"),
-  );
-  const visible = docs.docs.filter(
+  const collection = notices(eventId);
+  let query = collection.orderBy("createdAt", "desc")
+    .orderBy(FieldPath.documentId(), "desc").limit(11);
+  if (input.afterNotice) {
+    const cursor = await tx.get(
+      collection.doc(requiredDocumentId(input.afterNotice)),
+    );
+    if (!cursor.exists) throw invalid();
+    query = query.startAfter(cursor);
+  }
+  const direct = input.noticeId ? await selectedNotice(ctx) : null;
+  const docs = direct ? [direct] : (await tx.get(query)).docs;
+  const nextNotice = docs.length > 10 ? docs[9].id : null;
+  const visible = docs.slice(0, 10).filter(
     (item) => manager || inAudience(item.get("audience"), status),
   );
-  // Never substitute some other notice when a deep link is no longer valid.
-  if (input.noticeId && !visible.some((d) => d.id === input.noticeId)) {
-    throw denied();
-  }
   const history = await Promise.all(
     visible.map(async (doc) => {
-      const post = doc.data();
+      const post = doc.data()!;
       const item = {
         id: doc.id,
         text: post.text,
@@ -513,18 +519,25 @@ const readNotices = async (ctx: Context) => {
         const receipt = await tx.get(confirmations.doc(uid));
         return {...item, confirmed: receipt.exists};
       }
-      const receipts = await tx.get(confirmations.select());
-      const done = new Set(receipts.docs.map((d) => d.id));
       const targets = roster.filter((p) =>
         inAudience(post.audience, p.status),
-      );
-      const pending = targets
-        .filter((p) => !done.has(p.uid))
+      ).sort((a, b) => a.uid < b.uid ? -1 : a.uid === b.uid ? 0 : 1);
+      const after = direct && input.afterPerson ?
+        requiredDocumentId(input.afterPerson) : "";
+      const remaining = targets.filter((p) => p.uid > after);
+      const page = remaining.slice(0, 50);
+      const receipts = page.length ? await tx.getAll(
+        ...page.map((person) => confirmations.doc(person.uid)),
+      ) : [];
+      const own = receipts.find((r) => r.id === uid);
+      const confirmed = own?.exists ?? (item.canConfirm &&
+        (await tx.get(confirmations.doc(uid))).exists);
+      const pending = page.filter((_, i) => !receipts[i].exists)
         .map((p) => p.name);
       return {
-        ...item,
-        pending,
-        confirmed: done.has(uid),
+        ...item, pending, checked: page.length,
+        nextPerson: remaining.length > page.length ? page[49].uid : null,
+        confirmed,
         count: targets.length,
         remindedToday: post.remindedDay === dayKey(),
       };
@@ -533,7 +546,7 @@ const readNotices = async (ctx: Context) => {
   return {
     title: ctx.title,
     manager,
-    history,
+    history, nextNotice,
     audiences: manager ?
       {
         confirmed: audienceInfo("confirmed", roster),

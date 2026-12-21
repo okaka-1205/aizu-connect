@@ -390,6 +390,19 @@ test.describe("emulator-backed role flows", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog",{name:"E2E ページングイベント 30"})).toBeHidden();
   });
+  test("recruitment link opens even if the unread count fails", async ({page}, testInfo) => {
+    let failedCount = false;
+    await page.route("**/documents:runAggregationQuery*", async route => {
+      if (route.request().method() !== "POST" ||
+          !route.request().postData()?.includes("notifications")) return route.continue();
+      failedCount = true;
+      await route.abort("failed");
+    });
+    await login(page, studentEmail(testInfo.project.name), password, "/?join=event-e2e-pagination-29");
+    await expect.poll(() => failedCount).toBe(true);
+    await expect(page.getByRole("dialog", {name: "E2E ページングイベント 30"})).toBeVisible();
+  });
+
   test("#232 measures first applications and returning through the invitation link", async ({page}, testInfo) => {
     testInfo.setTimeout(120_000);
     const baseline = process.env.AIZU_RECRUITMENT_BASELINE === "true";
@@ -1082,7 +1095,13 @@ test.describe("emulator-backed role flows", () => {
     const confirmed = page.getByRole("checkbox", {name:"参加が確定したとき"});
     await confirmed.check();
     await save.click();
-    await page.getByRole("button", {name:"設定を再取得",exact:true}).click();
+    const reloadSettings = page.getByRole("button", {name:"設定を再取得",exact:true});
+    page.once("dialog", dialog => dialog.dismiss());
+    await reloadSettings.click();
+    await expect(confirmed).toBeChecked();
+    await expect(save).toBeEnabled();
+    page.once("dialog", dialog => dialog.accept());
+    await reloadSettings.click();
     await expect(confirmed).toBeDisabled();
     await expect(save).toBeDisabled();
     reload.resolve();
@@ -1427,12 +1446,19 @@ test.describe("emulator-backed role flows", () => {
     await page.getByRole("textbox", { name: "イベントを検索" }).fill(title);
     await page.getByRole("button", { name: `${title}の詳細を見る` }).click();
     await page.getByRole("button", { name: "このイベントに参加する" }).click();
-    // Drop the request before it reaches the server, then retry from the UI.
+    // #336 Keep the submitted values fixed until receipt recovery completes.
+    const releaseSubmit = Promise.withResolvers<void>();
     await page.route("**/submitApplication", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
+      await releaseSubmit.promise;
       await route.abort("failed");
     });
     await confirmApplication(page);
+    try {
+      await expect(page.getByLabel("主催者へのメッセージ（任意）")).toBeDisabled();
+    } finally {
+      releaseSubmit.resolve();
+    }
     await expect(page.getByText(/受付記録を確認できません|通信エラーのため/)).toBeVisible();
     await expect(page.getByLabel("主催者へのメッセージ（任意）")).toHaveValue("E2Eから参加を希望します。");
     const projectId = process.env.VITE_FIREBASE_PROJECT_ID ?? "demo-aizu-connect-e2e";
@@ -3221,6 +3247,17 @@ test("student can open the planning dashboard and submit an event plan", async (
       await expect(answers).toHaveValue("次の回答の下書き");
       await picker.selectOption("first");
       await expect(answers).toHaveValue("最初の回答");
+      // #320 #331 A failed re-read must retain the newly committed answer.
+      answerUnavailable = true;
+      await answers.fill("保存直後の訂正");
+      await save.click();
+      await expect(dialog.getByRole("button", {name:/保存済みの回答.*再試行/})).toBeVisible();
+      await expect(answers).toHaveValue("保存直後の訂正");
+      await expect(save).toBeDisabled();
+      answerUnavailable = false;
+      await dialog.getByRole("button", {name:/保存済みの回答.*再試行/}).click();
+      await expect(answers).toBeEnabled();
+      await expect(dialog.getByRole("alert")).toHaveCount(0);
       await picker.selectOption("second");
       await expect(answers).toHaveValue("次の回答の下書き");
     } finally {
@@ -3335,7 +3372,21 @@ test("student can open the planning dashboard and submit an event plan", async (
   }, testInfo) => {
     testInfo.setTimeout(120_000);
     const variant = projectVariant(testInfo.project.name);
-    const eventTitle = `E2E 参加者管理 ${variant}`;
+    const suffix = projectSuffix(testInfo.project.name);
+    const baseId = "event-e2e-participant-management-" + suffix;
+    const eventId = testInfo.retry ? baseId + "-retry-" + testInfo.retry : baseId;
+    const eventPath = "events/" + eventId;
+    const eventTitle = `E2E 参加者管理 ${variant}` + (testInfo.retry ? " 再試行" + testInfo.retry : "");
+    const applicationId = eventId + "_student-late-" + suffix;
+    const applicationPath = "eventApplications/" + applicationId;
+    if (testInfo.retry) {
+      const seed = await readFirestoreDocument("testFixtures/" + baseId);
+      const row = await readFirestoreDocument("testFixtures/" + baseId + "_student-late-" + suffix);
+      await writeFirestoreDocument(eventPath, {...seed.fields, title:{stringValue:eventTitle}});
+      await writeFirestoreDocument(applicationPath, {...row.fields, id:{stringValue:applicationId},
+        eventId:{stringValue:eventId},eventTitle:{stringValue:eventTitle}});
+    }
+    expect((await readFirestoreDocument(eventPath)).fields?.status?.stringValue).toBe("published");
     const studentName = `E2E 後参加 ${variant}`;
     await login(page, organizationEmail(testInfo.project.name));
     await page.getByRole("button", { name: /^イベント/ }).click();
@@ -3358,7 +3409,6 @@ test("student can open the planning dashboard and submit an event plan", async (
         qrCode.evaluate((image: HTMLImageElement) => image.naturalWidth),
       )
       .toBe(280);
-    const eventPath = "events/event-e2e-participant-management-" + projectSuffix(testInfo.project.name);
     const {fields} = await readFirestoreDocument(eventPath);
     const start = Date.parse(fields?.startAt?.timestampValue ?? "");
     expect(Number.isFinite(start)).toBe(true);
@@ -3381,8 +3431,6 @@ test("student can open the planning dashboard and submit an event plan", async (
       .locator(".applicant-row")
       .filter({ hasText: studentName });
     await expect(applicant).toBeVisible();
-    const suffix = projectSuffix(testInfo.project.name);
-    const applicationPath = `eventApplications/event-e2e-participant-management-${suffix}_student-late-${suffix}`;
     const savedField = async (name:string) =>
       (await readFirestoreDocument(applicationPath)).fields?.[name]?.stringValue;
     const organizerNote = applicant.getByLabel(`${studentName}さんの運営メモ`);
@@ -3468,10 +3516,11 @@ test("student can open the planning dashboard and submit an event plan", async (
     await login(page, adminEmail(testInfo.project.name), "admin123");
 
     const reportQueue = page.locator(".admin-report-card");
+    await expect(reportQueue).toHaveAttribute("aria-busy", "false");
     await expect(reportQueue.getByText("E2E ページング通報 55")).toHaveCount(0);
     await reportQueue.getByRole("button", { name: "さらに50件" }).click();
+    await expect(reportQueue.getByText("全件表示")).toBeVisible({timeout: 20_000});
     await expect(reportQueue.getByText("E2E ページング通報 55")).toBeVisible();
-    await expect(reportQueue.getByText("全件表示")).toBeVisible();
     await expectNoHorizontalOverflow(page);
   });
 
@@ -3612,18 +3661,22 @@ test("student can open the planning dashboard and submit an event plan", async (
     const dedicatedEventReview = page
       .locator(".admin-review-item")
       .filter({ hasText: `E2E 管理審査イベント ${variant}` });
-    if (await dedicatedEventReview.isVisible()) {
-      await dedicatedEventReview
-        .getByRole("button", { name: "公開する" })
-        .click();
+    const eventPath = `events/admin-review-event-${suffix}`;
+    if (!testInfo.retry || (await readFirestoreDocument(eventPath)).fields?.status?.stringValue !== "published") {
+      await dedicatedEventReview.getByRole("button", { name: "公開する" }).click();
+      const approval = page.waitForResponse(response => {
+        const request = response.request();
+        return response.url().endsWith("/adminManageResource") &&
+          request.method() === "POST" &&
+          request.postDataJSON()?.data?.targetId === `admin-review-event-${suffix}`;
+      });
       await page
         .getByRole("alertdialog", { name: "イベントを公開しますか？" })
         .getByRole("button", { name: "公開する" })
         .click();
-      await expect.poll(async () =>
-        (await readFirestoreDocument(`events/admin-review-event-${suffix}`)).fields?.status?.stringValue,
-      ).toBe("published");
+      expect((await approval).ok()).toBe(true);
     }
+    expect((await readFirestoreDocument(eventPath)).fields?.status?.stringValue).toBe("published");
     await expect(dedicatedEventReview).toBeHidden();
 
     await expect(
@@ -3839,23 +3892,22 @@ test("student can open the planning dashboard and submit an event plan", async (
     const loadMoreUsers = userOperations.getByRole("button", {
       name: "さらに50件読み込む",
     });
-    const managedUserRows = userOperations.locator(".review-row");
-    for (
-      let pageNumber = 0;
-      pageNumber < 4 && (await managedUser.count()) === 0;
-      pageNumber += 1
-    ) {
-      if (!(await loadMoreUsers.isVisible())) break;
-      const previousCount = await managedUserRows.count();
-      await loadMoreUsers.click();
-      await expect
-        .poll(() => managedUserRows.count())
-        .toBeGreaterThan(previousCount);
-    }
-    await expect(managedUser).toBeVisible();
+    const userList = userOperations.locator(".admin-scroll-list");
     const userStatus = async () =>
       (await readFirestoreDocument(`users/admin-delete-user-${suffix}`)).fields?.status?.stringValue;
-    if (await userStatus() !== "suspended") {
+    const alreadySuspended = (await userStatus()) === "suspended";
+    if (alreadySuspended) {
+      await userOperations.getByRole("button", {name:"停止中", exact:true}).click();
+    }
+    // The visible row count can stay unchanged on a page of other statuses.
+    for (;;) {
+      await expect(userList).toHaveAttribute("aria-busy", "false");
+      await expect(userOperations.getByRole("alert")).toHaveCount(0);
+      if (await managedUser.count() || !(await loadMoreUsers.isVisible())) break;
+      await loadMoreUsers.click();
+    }
+    await expect(managedUser).toBeVisible();
+    if (!alreadySuspended) {
       await managedUser.getByRole("button", { name: "停止", exact: true }).click();
       const suspendDialog = page.getByRole("alertdialog", {
         name: "アカウントを停止",
@@ -3870,6 +3922,7 @@ test("student can open the planning dashboard and submit an event plan", async (
     const suspendedUser = userOperations
       .locator(".review-row")
       .filter({ hasText: `E2E 削除対象 ${variant}` });
+    await expect(suspendedUser).toBeVisible();
     await deletionRequest
       .getByRole("button", { name: "削除を実行", exact: true })
       .click();

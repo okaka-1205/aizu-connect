@@ -119,7 +119,13 @@ export function QuestionnaireDelivery({
     );
     const link = document.createElement("a");
     link.href = url;
-    link.download = "追加アンケート.csv";
+    const date = current.startAt
+      ? new Date(current.startAt + 9 * 3600000).toISOString().slice(0, 10)
+      : "日付未定";
+    const safeTitle = Array.from(current.title.normalize("NFKC")
+      .replace(/[\\/:*?"<>|]|\p{C}/gu, "_").trim()).slice(0, 32).join("");
+    link.download = [date, safeTitle || "追加アンケート",
+      current.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 8)].join("_") + ".csv";
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -408,10 +414,11 @@ export function QuestionnaireAnswer({
   const invalidIndex =
     invalidQuestion?.pollId === pollId ? invalidQuestion.index : -1;
   const loadAnswer = useCallback(() =>
-    requestQuestionnaire<{ answers: Value[] | null; revision: string | null }>(
+    requestQuestionnaire<{ answers: Value[] | null; revision: string | null; syncing?: boolean }>(
       "pollAnswer", { eventId, pollId },
     ), [eventId, pollId]);
   const answerRead = useRetainedRead(pollId || null, loadAnswer, version);
+  const syncing = !!answerRead.value?.syncing;
   const answersReady = answerRead.value !== undefined;
   const storedAnswers = answerRead.value?.answers ?? [];
   const answerRevision = answerRead.value?.revision ?? null;
@@ -437,13 +444,14 @@ export function QuestionnaireAnswer({
         loading="保存済みの回答を読み込み中です。"
         error="保存済みの回答を取得できませんでした。"
         onRetry={answerRead.retry} />
+      {syncing && <p role="status">保存済みです。最新の回答を取得すると再編集できます。</p>}
       {answerRead.value && poll.eventTitle && (
         <form
           className="questionnaire-answer-form"
           noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            if (busy || answerConflict || poll.deadline <= Date.now()) return;
+            if (busy || syncing || answerConflict || poll.deadline <= Date.now()) return;
             const firstUnanswered = poll.questions.findIndex((q, i) => {
               const answer = answers[i];
               return q.kind === "text"
@@ -471,6 +479,7 @@ export function QuestionnaireAnswer({
                 pollId: poll.id,
                 answers: poll.questions.map((_, i) => answers[i] ?? ""),
               });
+              answerRead.committed({ answers, revision: null, syncing: true });
               onSaved?.(eventId, poll.id);
               setAnswerDrafts((drafts) => {
                 const next = { ...drafts };
@@ -540,7 +549,7 @@ export function QuestionnaireAnswer({
             };
             const current = answers[i];
             return (
-              <fieldset key={i} disabled={poll.deadline <= Date.now() || busy}>
+              <fieldset key={i} disabled={poll.deadline <= Date.now() || busy || syncing}>
                 <legend>
                   {i + 1}. {q.label}（必須）
                 </legend>
@@ -600,7 +609,7 @@ export function QuestionnaireAnswer({
             <button
               className="primary-action"
               type="submit"
-              disabled={busy || !!answerConflict || poll.deadline <= Date.now()}
+              disabled={busy || syncing || !!answerConflict || poll.deadline <= Date.now()}
             >
               回答を保存
             </button>

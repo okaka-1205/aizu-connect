@@ -299,7 +299,7 @@ export function EventDrawer({
             </div>
             {event.status === "published" && !previewMode && (
               <div className="detail-secondary-actions event-communication-actions">
-                {showPollShortcut && pendingPollCount > 0 && !ownsEvent && (
+                {showPollShortcut && !ownsEvent && (
                   <button type="button" onClick={() => {
                     const section = document.getElementById("event-drawer-questionnaires");
                     section?.focus({preventScroll: true});
