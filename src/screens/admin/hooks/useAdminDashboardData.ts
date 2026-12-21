@@ -49,7 +49,16 @@ export function useAdminDashboardData({
     useState(50);
   const [hasMorePendingEvents, setHasMorePendingEvents] = useState(false);
   const [hasMorePendingUsers, setHasMorePendingUsers] = useState(false);
-  const [hasMorePendingReports, setHasMorePendingReports] = useState(false);
+  const [reportAttempt, setReportAttempt] = useState(0);
+  const [reportPage, setReportPage] = useState<{
+    limit: number;
+    attempt: number;
+    status: "more" | "complete" | "error";
+  }>();
+  const reportPageStatus = reportPage?.limit === pendingReportQueryLimit &&
+    reportPage.attempt === reportAttempt ? reportPage.status : "loading";
+  const retryReports = () => setReportAttempt(current => current + 1);
+  const hasMorePendingReports = reportPageStatus === "more";
   const [hasMoreDeletionRequests, setHasMoreDeletionRequests] = useState(false);
   const [managedUserQueryLimit, setManagedUserQueryLimit] = useState(50);
   const [managedEventQueryLimit, setManagedEventQueryLimit] = useState(50);
@@ -95,21 +104,14 @@ export function useAdminDashboardData({
   const loadReviewQueue = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [eventSnapshot, reportSnapshot, userSnapshot] = await Promise.all([
+      setReportAttempt(current => current + 1);
+      const [eventSnapshot, userSnapshot] = await Promise.all([
         getDocs(
           query(
             collection(db, "events"),
             where("status", "==", "pending_review"),
             orderBy("createdAt", "desc"),
             limit(pendingEventQueryLimit),
-          ),
-        ),
-        getDocs(
-          query(
-            collection(db, "reports"),
-            where("status", "==", "submitted"),
-            orderBy("createdAt", "desc"),
-            limit(pendingReportQueryLimit),
           ),
         ),
         getDocs(
@@ -137,22 +139,35 @@ export function useAdminDashboardData({
           .filter((user) => user.role !== "admin") as AppUser[],
       );
       setHasMorePendingUsers(userSnapshot.size === pendingUserQueryLimit);
-      setPendingReports(
-        reportSnapshot.docs.map((reportDoc) => ({
-          id: reportDoc.id,
-          ...reportDoc.data(),
-        })) as ReportRecord[],
-      );
-      setHasMorePendingReports(reportSnapshot.size === pendingReportQueryLimit);
     } finally {
       setIsLoading(false);
     }
   }, [
     pendingEventQueryLimit,
-    pendingReportQueryLimit,
     pendingUserQueryLimit,
     setIsLoading,
   ]);
+
+  useEffect(() => {
+    const page = { limit: pendingReportQueryLimit, attempt: reportAttempt };
+    return onSnapshot(
+      query(
+        collection(db, "reports"),
+        where("status", "==", "submitted"),
+        orderBy("createdAt", "desc"),
+        limit(page.limit + 1),
+      ),
+      { includeMetadataChanges: true },
+      snapshot => {
+        if (snapshot.metadata.fromCache) return;
+        setPendingReports(snapshot.docs.slice(0, page.limit).map(item => ({
+          ...item.data(), id: item.id,
+        })) as ReportRecord[]);
+        setReportPage({ ...page, status: snapshot.size > page.limit ? "more" : "complete" });
+      },
+      () => setReportPage({ ...page, status: "error" }),
+    );
+  }, [pendingReportQueryLimit, reportAttempt]);
 
   useEffect(() => {
     const revisionsUnsubscribe=onSnapshot(
@@ -197,24 +212,6 @@ export function useAdminDashboardData({
         );
       },
       () => setNotice("アカウント審査キューを取得できませんでした。", "error"),
-    );
-    const reportUnsubscribe = onSnapshot(
-      query(
-        collection(db, "reports"),
-        where("status", "==", "submitted"),
-        orderBy("createdAt", "desc"),
-        limit(pendingReportQueryLimit),
-      ),
-      (snapshot) => {
-        setHasMorePendingReports(snapshot.size === pendingReportQueryLimit);
-        setPendingReports(
-          snapshot.docs.map((reportDoc) => ({
-            id: reportDoc.id,
-            ...reportDoc.data(),
-          })) as ReportRecord[],
-        );
-      },
-      () => setNotice("通報キューを取得できませんでした。", "error"),
     );
     const deletionRequestUnsubscribe = onSnapshot(
       query(
@@ -261,13 +258,11 @@ export function useAdminDashboardData({
       eventUnsubscribe();
       revisionsUnsubscribe();
       userUnsubscribe();
-      reportUnsubscribe();
       deletionRequestUnsubscribe();
     };
   }, [
     deletionRequestQueryLimit,
     pendingEventQueryLimit,
-    pendingReportQueryLimit,
     pendingUserQueryLimit,
     setNotice,
   ]);
@@ -371,6 +366,8 @@ export function useAdminDashboardData({
     hasMorePendingEvents: hasMorePendingEvents||proposals.length===pendingEventQueryLimit,
     hasMorePendingUsers,
     hasMorePendingReports,
+    reportPageStatus,
+    retryReports,
     hasMoreDeletionRequests,
     setManagedUserQueryLimit,
     setManagedEventQueryLimit,

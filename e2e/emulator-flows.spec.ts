@@ -3516,10 +3516,11 @@ test("student can open the planning dashboard and submit an event plan", async (
     await login(page, adminEmail(testInfo.project.name), "admin123");
 
     const reportQueue = page.locator(".admin-report-card");
+    await expect(reportQueue).toHaveAttribute("aria-busy", "false");
     await expect(reportQueue.getByText("E2E ページング通報 55")).toHaveCount(0);
     await reportQueue.getByRole("button", { name: "さらに50件" }).click();
+    await expect(reportQueue.getByText("全件表示")).toBeVisible({timeout: 20_000});
     await expect(reportQueue.getByText("E2E ページング通報 55")).toBeVisible();
-    await expect(reportQueue.getByText("全件表示")).toBeVisible();
     await expectNoHorizontalOverflow(page);
   });
 
@@ -3660,18 +3661,22 @@ test("student can open the planning dashboard and submit an event plan", async (
     const dedicatedEventReview = page
       .locator(".admin-review-item")
       .filter({ hasText: `E2E 管理審査イベント ${variant}` });
-    if (await dedicatedEventReview.isVisible()) {
-      await dedicatedEventReview
-        .getByRole("button", { name: "公開する" })
-        .click();
+    const eventPath = `events/admin-review-event-${suffix}`;
+    if (!testInfo.retry || (await readFirestoreDocument(eventPath)).fields?.status?.stringValue !== "published") {
+      await dedicatedEventReview.getByRole("button", { name: "公開する" }).click();
+      const approval = page.waitForResponse(response => {
+        const request = response.request();
+        return response.url().endsWith("/adminManageResource") &&
+          request.method() === "POST" &&
+          request.postDataJSON()?.data?.targetId === `admin-review-event-${suffix}`;
+      });
       await page
         .getByRole("alertdialog", { name: "イベントを公開しますか？" })
         .getByRole("button", { name: "公開する" })
         .click();
-      await expect.poll(async () =>
-        (await readFirestoreDocument(`events/admin-review-event-${suffix}`)).fields?.status?.stringValue,
-      ).toBe("published");
+      expect((await approval).ok()).toBe(true);
     }
+    expect((await readFirestoreDocument(eventPath)).fields?.status?.stringValue).toBe("published");
     await expect(dedicatedEventReview).toBeHidden();
 
     await expect(
