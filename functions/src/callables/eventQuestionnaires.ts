@@ -14,7 +14,9 @@ import {
 import {requiredDocumentId} from "../lib/callableValidation";
 import {db} from "../lib/firebaseAdmin";
 import {readLiveEvent} from "../services/resourceLifecycle";
-import {deliveryRecord, deliveryStart} from "../services/deliveryHistory";
+import {
+  deliveryRecord, deliveryStart, finishExpiredInitialDelivery,
+} from "../services/deliveryHistory";
 
 const countsAsApplicant = [
   "pending",
@@ -1004,6 +1006,9 @@ const deliverPoll = async (delivery: PollDelivery) => {
     if (event?.get("createdBy") !== ownerId) return false;
     const [current, previous] = await tx.getAll(poll, history);
     if (!current.exists || current.get("deadline").toMillis() <= Date.now()) {
+      if (!day && previous.exists) {
+        finishExpiredInitialDelivery(tx, previous, current);
+      }
       return false;
     }
     if (plannedAt) {

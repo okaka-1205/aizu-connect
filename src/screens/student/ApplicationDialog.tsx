@@ -9,7 +9,7 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { answerLabel, answerMatchesQuestion, applicationClosed, applicationDeadlineLabel, isSimpleApplication } from "../../lib/applicationForms";
 import "../../styles/application-forms.css";
 import { createPortal } from "react-dom";
@@ -136,6 +136,16 @@ export function ApplicationDialog({
           element.getAttribute("aria-label") === `${event.title}の詳細を見る`,
       ) ?? null,
   );
+  const focusedStep = useRef(applicationStep);
+  useLayoutEffect(() => {
+    if (focusedStep.current === applicationStep) return;
+    focusedStep.current = applicationStep;
+    const dialog = dialogRef.current;
+    dialog?.scrollTo({ top: 0 });
+    dialog?.querySelector<HTMLElement>(`[data-application-step="${applicationStep}"]`)
+      ?.focus({ preventScroll: true });
+  }, [applicationStep, dialogRef]);
+
   const moveToStep = (step: 1 | 2 | 3) => {
     if (steps.indexOf(step) > stepIndex + 1 || step === applicationStep || isSubmitting) return;
     if (step > applicationStep) {
@@ -155,12 +165,6 @@ export function ApplicationDialog({
     }
     setStepError("");
     setApplicationStep(step);
-    window.requestAnimationFrame(() => {
-      const dialog = dialogRef.current;
-      dialog?.scrollTo({ top: 0 });
-      dialog?.querySelector<HTMLElement>(`[data-application-step="${step}"]`)
-        ?.focus({ preventScroll: true });
-    });
   };
 
   const contactFields = (<>

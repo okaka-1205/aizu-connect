@@ -1,3 +1,4 @@
+import { ReadFeedback } from "../../components/ui/ReadFeedback";
 import { checkInPeriod, checkInWindow } from "../../lib/entryLinks";
 import {
   collection,
@@ -68,6 +69,7 @@ import type {
 import { AccountDeletionPanel } from "../shared/AccountDeletionPanel";
 import { EventDrawer } from "../shared/EventDrawer";
 import { EventContactButton, EventContacts } from "../shared/EventContacts";
+import { FirstEventGuide } from "./components/FirstEventGuide";
 import { OrganizerTaskQueue } from "./components/OrganizerTaskQueue";
 import { EventDeliveryHistory } from "../shared/EventDeliveryHistory";
 import { EventQuestionnaires } from "../shared/EventQuestionnaires";
@@ -145,7 +147,7 @@ export function OrganizationDashboard({
   const pendingApplications = usePendingApplications(appUser.uid);
   const pendingTotal = pendingApplications === "error" ? "error" : pendingApplications?.total;
   const applicantData = useEventApplicants(appUser.uid, selectedEventId);
-  const applications = useMemo(() => Array.isArray(applicantData) ? applicantData : [], [applicantData]);
+  const applications = useMemo(() => applicantData.value ?? [], [applicantData.value]);
   const [notice, noticeTone, setNotice] = useNoticeState();
   const [chatRooms, setChatRooms] = useState<ChatRoom[]>([]);
   const [chatRoomQueryLimit, setChatRoomQueryLimit] = useState(50);
@@ -572,8 +574,8 @@ export function OrganizationDashboard({
     );
   };
 
-  const selectManagedEvent = (eventId: string) => {
-    setManagementSection("participants");
+  const selectManagedEvent = (eventId: string, section = "participants") => {
+    setManagementSection(section);
     setOverviewPoll(undefined);
     setApplicantStatusFilter("all");
     setApplicantSearch("");
@@ -583,8 +585,7 @@ export function OrganizationDashboard({
 
   const openEventListSection = (eventId: string, section: string, focusId: string) => {
     rememberEventListPosition(focusId);
-    selectManagedEvent(eventId);
-    setManagementSection(section);
+    selectManagedEvent(eventId, section);
   };
 
   const openManagedMessages = () => {
@@ -600,6 +601,7 @@ export function OrganizationDashboard({
 
   const goToOrganizationHome = () => {
     showOrganizationView("home");
+    setManagementSection("participants");
     setSelectedEventId(null);
     setEditingEventId(null);
     setActiveRoomId(null);
@@ -718,24 +720,20 @@ export function OrganizationDashboard({
                 <button type="button" onClick={() => setInquiryLimit(n => n + 25)}>古い未読をさらに表示</button>}
             </details>
           </section>
-          <details className="event-tool">
-            <summary>はじめてのイベント運営</summary>
-            {events.length === 0 ? <p>企画を作成するところから始めましょう。</p> :
-              publishedWorkloadEvents.length === 0 ? <p>公開前の企画は、イベント一覧で審査状況を確認できます。</p> :
-              <p>{typeof pendingTotal === "number" && pendingTotal > 0
+          <FirstEventGuide
+            status={events.length === 0 ? "企画を作成するところから始めましょう。" :
+              publishedWorkloadEvents.length === 0 ? "公開前の企画は、イベント一覧で審査状況を確認できます。" :
+              typeof pendingTotal === "number" && pendingTotal > 0
                 ? `参加承認待ちが${pendingTotal}件あります。企画を選んで確認してください。`
-                : "公開中の企画は、募集リンクの共有や開催前の連絡に進めます。"}</p>}
-            <ol>
-              <li><button type="button" onClick={() => showOrganizationView("create")}>日時と申込内容を入力し、企画を申請</button></li>
-              <li><button type="button" onClick={() => showOrganizationView("events")}>公開後、イベント一覧から募集リンクを共有</button></li>
-              <li><button type="button" onClick={() => showOrganizationView("participants")}>参加申請を承認</button></li>
-              <li><button type="button" onClick={openManagedMessages}>開催前に参加者へ連絡</button></li>
-              <li><button type="button" onClick={() => {
-                showOrganizationView("participants");
-                setManagementSection("checkin");
-              }}>当日のQR受付と出欠管理</button></li>
-            </ol>
-          </details>
+                : "公開中の企画は、募集リンクの共有や開催前の連絡に進めます。"}
+            openCreate={() => showOrganizationView("create")}
+            openEvents={() => showOrganizationView("events")}
+            openSection={section => {
+              showOrganizationView("participants");
+              setManagementSection(section);
+            }}
+            openMessages={openManagedMessages}
+          />
           <StaffAssignments uid={appUser.uid} onEdit={editManagedEvent} onChat={eventId=>{
             selectOrganizationChatRoom("event_"+eventId);showOrganizationView("messages");
           }}/>
@@ -1054,11 +1052,7 @@ export function OrganizationDashboard({
                 <button
                   type="button"
                   key={event.id}
-                  onClick={() => {
-                    const section = managementSection;
-                    selectManagedEvent(event.id);
-                    if (section === "checkin") setManagementSection(section);
-                  }}
+                  onClick={() => selectManagedEvent(event.id, managementSection)}
                 >
                   <span>
                     <strong>{event.title}</strong>
@@ -1094,7 +1088,7 @@ export function OrganizationDashboard({
                 イベントを変更
               </button>
               {selectedEvent && managementSection === "participants" && <ParticipantReport key={selectedEvent.id} event={selectedEvent} applications={applications}
-                filtered={filteredApplications} filterLabel={applicantFilterLabel} ready={Array.isArray(applicantData)} setNotice={setNotice} />}
+                filtered={filteredApplications} filterLabel={applicantFilterLabel} ready={applicantData.phase === "ready"} setNotice={setNotice} />}
               {selectedEvent?.status === "revision_required" && (
                 <button
                   type="button"
@@ -1137,7 +1131,13 @@ export function OrganizationDashboard({
               <div className="event-tool">
                 <h3>{selectedEvent.title}</h3>
                 <p>{selectedEvent.startAtLabel} · {selectedEvent.location}</p>
-                <p>参加確定 {applicantMetrics.confirmed}人 · 確認待ち {applicantMetrics.pending}人</p>
+                {applicantData.value && (
+                  <p>参加確定 {applicantMetrics.confirmed}人 · 確認待ち {applicantMetrics.pending}人</p>
+                )}
+                <ReadFeedback phase={applicantData.phase}
+                  loading={applicantData.value ? "参加人数を更新中です。" : "参加人数を読み込み中です。"}
+                  error="参加人数を取得できませんでした。"
+                  onRetry={applicantData.retry} />
                 <p>定員 {selectedEvent.capacity ?? "未設定"} · {selectedEvent.status === "published" ? "公開中" : "公開前・公開停止"}</p>
                 {selectedEvent.status === "published" && !relevantWorkload && <p role="status">回答状況を集計中です。</p>}
                 {!!relevantWorkload?.errors && <p role="alert">回答状況を取得できませんでした。 <button type="button" onClick={workload.retry}>再試行</button></p>}
@@ -1167,6 +1167,7 @@ export function OrganizationDashboard({
             )}
           </div>
           <div hidden={managementSection !== "participants"}>
+          {applicantData.value && (
           <div className="applicant-metrics">
             <span>
               <strong>{applicantMetrics.total}</strong>
@@ -1193,6 +1194,7 @@ export function OrganizationDashboard({
               <small>欠席</small>
             </span>
           </div>
+          )}
           <div className="participant-toolbar">
             <div className="conversation-search">
               <Search size={14} />
@@ -1272,11 +1274,14 @@ export function OrganizationDashboard({
               出席・欠席の確定は、公開中のイベントで開催3時間前から操作できます。
             </p>
           )}
-          {!Array.isArray(applicantData) ? (
-            <p role="status">{applicantData === "error" ? "参加者情報を取得できませんでした。" : "参加者情報を確認中…"}</p>
-          ) : visibleApplications.length === 0 ? (
-            <EmptyRoleState text={applications.length === 0 ? "この活動にはまだ参加申請がありません。" : "条件に合う参加申請はありません。"} />
-          ) : (
+          <ReadFeedback phase={applicantData.phase}
+            loading={applicantData.value ? "参加者情報を更新中です。" : "参加者情報を読み込み中です。"}
+            error="参加者情報を取得できませんでした。"
+            onRetry={applicantData.retry}
+            empty={!visibleApplications.length ? (applications.length ? "条件に合う参加申請はありません。" :
+              "この活動にはまだ参加申請がありません。") : undefined}
+          />
+          {visibleApplications.length > 0 && (
             <div className="applicant-list">
               {visibleApplications.map((application) => (
                 <article className="applicant-row" key={application.id}>

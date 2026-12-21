@@ -1,3 +1,4 @@
+import { HomeScreenGuide } from "../../components/HomeScreenGuide";
 import {
   Bell,
   Check,
@@ -611,6 +612,7 @@ export function ProfileTab({
           </div>
         )}
       </div>
+      <HomeScreenGuide />
       <div className="settings-list">
         <button
           className="settings-row"

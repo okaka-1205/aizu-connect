@@ -31,6 +31,7 @@ export const subscribeStudentApplications = (
   onError: (error: Error) => void,
   queryLimit = 50,
   onHasMore?: (hasMore: boolean) => void,
+  onCache?: () => void,
 ) => {
   const applicationsQuery = query(
     collection(db, "eventApplications"),
@@ -40,7 +41,12 @@ export const subscribeStudentApplications = (
   );
   return onSnapshot(
     applicationsQuery,
+    { includeMetadataChanges: true },
     (snapshot) => {
+      if (onCache && snapshot.metadata.fromCache) {
+        onCache();
+        return;
+      }
       onHasMore?.(snapshot.size > queryLimit);
       onValue(
         snapshot.docs.slice(0, queryLimit).map((applicationDoc) => ({

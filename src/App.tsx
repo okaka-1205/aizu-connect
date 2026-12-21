@@ -470,8 +470,8 @@ function App() {
       : null;
   const [notificationDraft, setNotificationDraft] = useState(false);
   useEffect(() => setNotificationDraft(false), [activeStudentUid]);
-  const { applications, hasMoreApplications, loadMoreApplications } =
-    useStudentApplications(activeStudentUid, setMessage);
+  const { applications, applicationsPhase, retryApplications, hasMoreApplications, loadMoreApplications } =
+    useStudentApplications(activeStudentUid);
   const [readyStudentDataUid, setReadyStudentDataUid] = useState<string | null>(null);
   const {
     arrival, entryFailed, retryEntry, dismissEntry, consumedEntry, consumeArrival, contactNotice, pollNotice,
@@ -1527,8 +1527,8 @@ function App() {
               pendingPollError: pollTaskErrors > 0,
               onRetryPolls: retryPollTasks,
               onOpenPoll: openPoll,
-              onOpenEventChange: (eventId: string) => {
-                setFocusedApplication(applications.find(app => app.eventId === eventId) ?? null);
+              onOpenApplication: (application: EventApplication) => {
+                setFocusedApplication(application);
                 setActiveTab("activity");
               },
               showNotificationGuide: Boolean(activeStudentUid && dismissedPushGuide !== activeStudentUid &&
@@ -1691,6 +1691,8 @@ function App() {
                 onCheckIn: (application: EventApplication, code: string) =>
                   checkInApplication(application, code),
                 hasMoreApplications,
+                applicationsPhase,
+                retryApplications,
                 onLoadMoreApplications: loadMoreApplications,
                 hasMoreActivities,
                 onLoadMoreActivities: () => void loadMoreActivities(),

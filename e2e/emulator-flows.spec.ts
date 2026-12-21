@@ -573,6 +573,49 @@ test.describe("emulator-backed role flows", () => {
     }
   });
 
+  test("#234 preserves the student's applications when disconnected", async ({page}, testInfo) => {
+    await login(page, studentEmail(testInfo.project.name));
+    const nav = page.getByRole("navigation", { name: "メインナビゲーション" });
+    await nav.getByRole("button", {name: "活動", exact: true}).click();
+    const studentRow = page.locator(".application-item").first();
+    await expect(studentRow).toBeVisible();
+    const retryStudent = page.getByRole("button", {name: /申込状況.*再試行/});
+    await page.context().setOffline(true);
+    try {
+      await expect(page.getByRole("alert").filter({hasText: "申込状況を取得できませんでした"})).toBeVisible();
+      await retryStudent.dispatchEvent("click");
+      await expect(studentRow).toBeVisible();
+      await expect(page.getByText("まだ参加予定はありません。")).toHaveCount(0);
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await expect(retryStudent).toBeHidden();
+    await expect(studentRow).toBeVisible();
+  });
+
+  test("#234 preserves the organizer's participants when disconnected", async ({page}, testInfo) => {
+    const variant = projectVariant(testInfo.project.name);
+    await login(page, organizationEmail(testInfo.project.name));
+    await page.getByRole("button", {name: /^イベント/}).click();
+    const title = `E2E 参加者管理 ${variant}`;
+    await page.getByRole("textbox", {name: "企画したイベントを検索"}).fill(title);
+    await page.locator(".managed-event-row").filter({hasText: title}).getByRole("button", {name: new RegExp("^" + escapeRegExp(title))}).click();
+    const participant = page.locator(".applicant-row").first();
+    await expect(participant).toBeVisible();
+    const retryParticipants = page.getByRole("button", {name: /参加者情報.*再試行/});
+    await page.context().setOffline(true);
+    try {
+      await expect(page.getByRole("alert").filter({hasText: "参加者情報を取得できませんでした"})).toBeVisible();
+      await retryParticipants.dispatchEvent("click");
+      await expect(participant).toBeVisible();
+      await expect(page.getByText("この活動にはまだ参加申請がありません。")).toHaveCount(0);
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await expect(retryParticipants).toBeHidden();
+    await expect(participant).toBeVisible();
+  });
+
   test("#236 keeps application and notification destinations scoped to the signed-in student", async ({page}, testInfo) => {
     testInfo.setTimeout(60_000);
     const suffix = projectSuffix(testInfo.project.name);
@@ -616,7 +659,7 @@ test.describe("emulator-backed role flows", () => {
     await logout();
     await login(page, studentEmail(testInfo.project.name), password, null);
     await page.reload();
-    const changedTask = page.getByRole("button", {name: title + " · 開催変更に回答"});
+    const changedTask = page.getByRole("button", {name: new RegExp("^" + escapeRegExp(title + " · 開催変更に回答"))});
     await expect(changedTask).toBeVisible();
     await changedTask.click();
     await expect(row.getByText(changed)).toBeVisible();
@@ -668,6 +711,79 @@ test.describe("emulator-backed role flows", () => {
     }
   });
 
+  test("#229 puts open deadlines and the next application before notification help", async ({page}, testInfo) => {
+    const suffix = projectSuffix(testInfo.project.name);
+    const studentId = `student-e2e-${suffix}`;
+    const eventId = `home-priority-${suffix}`;
+    const title = "開催中のホーム優先確認";
+    const confirmedApp = `eventApplications/${eventId}_${studentId}`;
+    const clock = Date.now();
+    const stamp = (offset: number) => ({timestampValue: new Date(clock + offset).toISOString()});
+    await writeFirestoreDocument(confirmedApp, {
+      studentId: {stringValue: studentId}, eventId: {stringValue: eventId},
+      eventTitle: {stringValue: title}, organizationId: {stringValue: `org-e2e-${suffix}`},
+      studentName: {stringValue: "テスト学生"}, organizationName: {stringValue: "テスト主催者"},
+      status: {stringValue: "confirmed"}, createdAt: stamp(0),
+      eventStartAt: stamp(-2 * 3_600_000), eventEndAt: stamp(3_600_000),
+    });
+    try {
+      await page.route("**/eventQuestionnaires", route => {
+        if (route.request().method() !== "POST" ||
+          route.request().postDataJSON().data.action !== "pendingPolls") return route.continue();
+        return route.fulfill({json:{result:[
+          {id:"long", eventId, eventTitle:title, title:"後の締切", deadline:clock + 240_000},
+          {id:"expired", eventId, eventTitle:title, title:"締切済み", deadline:clock - 60_000},
+          {id:"soon", eventId, eventTitle:title, title:"先の締切", deadline:clock + 120_000},
+        ]}});
+      });
+      await page.addInitScript(() => {
+        if ("Notification" in window) Object.defineProperty(Notification, "permission", {get: () => "default"});
+      });
+      await page.setViewportSize({width: 390, height: 760});
+      await login(page, studentEmail(testInfo.project.name));
+      const tasks = page.getByRole("region", {name: "対応が必要なイベント"});
+      const next = page.getByRole("region", {name: "次の参加予定"});
+      await expect(tasks.getByRole("button", {name: /の締切/})).toHaveText([/先の締切/, /後の締切/]);
+      await expect(tasks.getByText(/締切済み/)).toHaveCount(0);
+      await expect(next.getByText("開催中", {exact:true})).toBeVisible();
+      await expect(next.getByText(title, {exact:true})).toBeVisible();
+      const firstThree = await page.locator(".home-page").evaluate(home =>
+        [...home.children].slice(0, 3).map(child => child.getAttribute("aria-label") ?? child.textContent?.trim()),
+      );
+      expect(firstThree).toEqual(["対応が必要なイベント", "次の参加予定", expect.stringContaining("イベント・活動・地域を探す")]);
+      await expect(page.getByRole("region", {name:"通知の使い方"})).toBeVisible();
+      await next.getByRole("button", {name: /活動を見る/}).click();
+      await expect(page.locator(".application-item").filter({hasText:title})).toBeVisible();
+    } finally {
+      await deleteFirestoreDocument(confirmedApp);
+    }
+  });
+
+  test("#235 opens the appropriate management section from the organizer guide", async ({page}, testInfo) => {
+    await login(page, organizationEmail(testInfo.project.name));
+    const title = `E2E 追加募集イベント ${projectVariant(testInfo.project.name)}`;
+    const guide = page.getByText("はじめてのイベント運営", {exact: true});
+    for (const [button, section] of [
+      ["募集用リンクとQRを開く", "概要"],
+      ["追加アンケートを作成する", "回答"],
+      ["対象別のお知らせ・問い合わせを開く", "連絡"],
+      ["当日の受付を開く", "受付"],
+      ["活動報告を作成する", "活動報告"],
+    ]) {
+      await guide.click();
+      if (section === "連絡") {
+        await expect(page.getByText(/送信前にイベント名・送信先・人数/)).toBeVisible();
+      }
+      await page.getByRole("button", {name: button, exact: true}).click();
+      await page.getByRole("button", {name: new RegExp("^" + escapeRegExp(title))}).click();
+      const management = page.getByRole("navigation", {name: "イベント管理"});
+      await expect(management.getByRole("button", {name: section, exact: true}))
+        .toHaveAttribute("aria-pressed", "true");
+      await page.getByRole("button", {name: "イベントを変更", exact: true}).click();
+      await page.getByRole("button", {name: "団体ホーム", exact: true}).click();
+    }
+  });
+
   test("#230 opens an unanswered inquiry and refreshes the organizer queue", async ({page}, testInfo) => {
     const suffix = projectSuffix(testInfo.project.name);
     const eventId = `event-e2e-open-${suffix}`;
@@ -701,6 +817,10 @@ test.describe("emulator-backed role flows", () => {
       return route.continue();
     });
     await login(page, organizationEmail(testInfo.project.name));
+    const {fields} = await readFirestoreDocument(`events/${eventId}`);
+    const start = fields?.startAt?.timestampValue;
+    if (!start) throw new Error("The check-in fixture needs a start time.");
+    await page.clock.setFixedTime(new Date(start));
     await page.getByText("未返信の問い合わせと受付待ち", {exact:true}).click();
     const inquiry = page.getByRole("button", {name:/返信を待つ学生/});
     await inquiry.click();
@@ -713,6 +833,60 @@ test.describe("emulator-backed role flows", () => {
     await page.getByRole("button", {name:/受付待ち 3人/}).click();
     await expect(page.getByRole("navigation", {name:"イベント管理"}).getByRole("button", {name:"受付",exact:true}))
       .toHaveAttribute("aria-pressed","true");
+  });
+
+  test("#314 shows an unavailable participant count separately from zero", async ({page}, testInfo) => {
+    await login(page, organizationEmail(testInfo.project.name));
+    await page.getByRole("button", {name: /^イベント/}).click();
+    const title = `E2E 参加者管理 ${projectVariant(testInfo.project.name)}`;
+    await page.getByRole("textbox", {name: "企画したイベントを検索"}).fill(title);
+    const row = page.locator(".managed-event-row").filter({hasText: title});
+    const open = row.getByRole("button", {name: new RegExp("^" + escapeRegExp(title))});
+    await expect(open).toBeVisible();
+    await page.context().setOffline(true);
+    try {
+      await open.dispatchEvent("click");
+      await page.getByRole("navigation", {name: "イベント管理"})
+        .getByRole("button", {name: "概要", exact: true}).dispatchEvent("click");
+      await expect(page.getByRole("alert").filter({hasText: "参加人数を取得できませんでした。"})).toBeVisible();
+      await expect(page.getByText("参加確定 0人 · 確認待ち 0人", {exact:true})).toHaveCount(0);
+      await page.getByRole("button", {name: /参加人数.*再試行/}).dispatchEvent("click");
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await expect(page.getByText(/参加確定 \d+人 · 確認待ち \d+人/)).toBeVisible();
+  });
+
+  test("#315 refreshes the organizer home as check-in opens and closes", async ({page}, testInfo) => {
+    const eventId = `event-e2e-open-${projectSuffix(testInfo.project.name)}`;
+    const {fields} = await readFirestoreDocument(`events/${eventId}`);
+    const startAt = fields?.startAt?.timestampValue;
+    if (!startAt) throw new Error("The check-in fixture needs a start time.");
+    const start = Date.parse(startAt);
+    const end = fields.endAt?.timestampValue ? Date.parse(fields.endAt.timestampValue) : start + 12 * 3600_000;
+    const opensAt = start - 3 * 3600_000;
+    const closesAt = Math.max(start, end) + 24 * 3600_000;
+    let calls = 0;
+    let open = false;
+    await page.route("**/eventContact", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const data = route.request().postDataJSON().data;
+      if (data.action !== "organizationTasks") return route.continue();
+      if (data.eventId === eventId) calls++;
+      const checkInPending = data.eventId === eventId && open ? 3 : null;
+      return route.fulfill({json: {result: {waiting: [], next: null, checkInPending}}});
+    });
+    await login(page, organizationEmail(testInfo.project.name));
+    await page.clock.install({time: opensAt - 60_000});
+    await page.getByText("未返信の問い合わせと受付待ち", {exact:true}).click();
+    await expect.poll(() => calls).toBeGreaterThan(0);
+    const checkIn = page.getByRole("button", {name: /受付待ち 3人/});
+    await expect(checkIn).toHaveCount(0);
+    open = true;
+    await page.clock.fastForward(61_000);
+    await expect(checkIn).toBeVisible();
+    await page.clock.fastForward(closesAt - opensAt);
+    await expect(checkIn).toHaveCount(0);
   });
 
   test("#228 displays creation counts separately from acknowledgements", async ({page}, testInfo) => {
@@ -1401,6 +1575,57 @@ test.describe("emulator-backed role flows", () => {
     }
   });
 
+  test("#234 retries an older inquiry page without removing the current messages or reply draft", async ({page}, testInfo) => {
+    const suffix = projectSuffix(testInfo.project.name);
+    const eventId = `inquiry-history-${suffix}-${testInfo.retry}`;
+    const {fields} = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
+    await writeFirestoreDocument(`events/${eventId}`, {
+      ...fields,
+      title: {stringValue: "問い合わせ履歴の再試行"},
+      applicantCount: {integerValue: "0"},
+    });
+    const waiting = Promise.withResolvers<void>();
+    let first = true;
+    await page.route("**/eventContact", async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      const data = route.request().postDataJSON().data;
+      if (data.eventId !== eventId || data.action !== "inquiryPage") return route.continue();
+      if (!data.before) await waiting.promise;
+      if (data.before && first) {
+        first = false;
+        return route.fulfill({status: 503, json: {error: {status: "UNAVAILABLE", message: "test"}}});
+      }
+      const item = {id: data.before ? "older" : "latest",
+        text: data.before ? "前の問い合わせ" : "直近の問い合わせ", fromOrganizer: true,
+        createdAt: Date.now()};
+      return route.fulfill({json: {result: {
+        title: "問い合わせの確認", replies: [item], next: data.before ? null : "older",
+        nextNewer: null, focus: null, thread: null, startAt: null,
+      }}});
+    });
+    try {
+      await login(page, studentEmail(testInfo.project.name), password, `/?join=${eventId}`);
+      await page.getByRole("button", {name: "主催者だけに問い合わせる"}).click();
+      const dialog = page.getByRole("dialog", {name: "イベントの連絡"});
+      await expect(dialog.getByRole("status").filter({hasText: "メッセージを読み込み中です"})).toBeVisible();
+      await expect(dialog.getByText("まだメッセージはありません。")).toHaveCount(0);
+      waiting.resolve();
+      await expect(dialog.getByText("直近の問い合わせ", {exact: true})).toBeVisible();
+      const draft = dialog.getByRole("textbox", {name: "問い合わせ内容"});
+      await draft.fill("返信の下書き");
+      await dialog.getByRole("button", {name: "古いメッセージを読み込む"}).click();
+      await expect(dialog.getByRole("alert")).toContainText("追加のメッセージを取得できませんでした");
+      await expect(draft).toHaveValue("返信の下書き");
+      await expect(dialog.getByText("直近の問い合わせ", {exact: true})).toBeVisible();
+      await dialog.getByRole("button", {name: /追加のメッセージ.*再試行/}).click();
+      await expect(dialog.getByText("前の問い合わせ", {exact: true})).toBeVisible();
+      await expect(draft).toHaveValue("返信の下書き");
+    } finally {
+      waiting.resolve();
+      await deleteFirestoreDocument(`events/${eventId}`);
+    }
+  });
+
   test("#103 organization opens a specific unread inquiry and preserves other notifications", async ({
     page, browser,
   }, testInfo) => {
@@ -1606,13 +1831,25 @@ test.describe("emulator-backed role flows", () => {
 test("#237 publishes the originating event report after switching events", async ({ page }, testInfo) => {
   testInfo.setTimeout(60_000);
   const suffix = projectSuffix(testInfo.project.name);
+  const uid = `org-report-e2e-${suffix}`;
+  const role = (value: "student" | "organization") =>
+    expect(async () => {
+      await writeFirestoreDocument(`users/${uid}`, { role: { stringValue: value } }, ["role"]);
+    }).toPass({ timeout: 12_000 });
+  await role("organization");
   const { fields } = await readFirestoreDocument(`events/event-e2e-open-${suffix}`);
   const events = [
     { id: `report-origin-${suffix}-${testInfo.retry}`, title: "活動報告 元の企画" },
     { id: `report-other-${suffix}-${testInfo.retry}`, title: "活動報告 別の企画" },
   ];
   for (const event of events) {
-    await writeFirestoreDocument(`events/${event.id}`, { ...fields, title: { stringValue: event.title }, startAt: {timestampValue: new Date(Date.now() + 91 * 86_400_000).toISOString()} });
+    await writeFirestoreDocument(`events/${event.id}`, {
+      ...fields,
+      title: { stringValue: event.title },
+      createdBy: { stringValue: uid },
+      organizationId: { stringValue: uid },
+      startAt: { timestampValue: new Date(Date.now() + 91 * 86_400_000).toISOString() },
+    });
   }
   let beginUpload!: () => void;
   let releaseUpload!: () => void;
@@ -1626,8 +1863,9 @@ test("#237 publishes the originating event report after switching events", async
     await route.continue();
   });
 
-  await login(page, organizationEmail(testInfo.project.name));
-  await page.getByRole("button", { name: /^イベント/ }).click();
+  await login(page, `${uid}@example.com`);
+  await page.getByRole("navigation", { name: "企画管理メニュー" })
+    .getByRole("button", { name: /^イベント/ }).click();
   await page.getByRole("textbox", { name: "企画したイベントを検索" }).fill(events[0].title);
   await page.locator(".managed-event-row").filter({ hasText: events[0].title })
     .getByRole("button", { name: new RegExp("^" + events[0].title) }).click();
@@ -1666,10 +1904,6 @@ test("#237 publishes the originating event report after switching events", async
   await pick(events[1].title);
   await openReport();
   await expect(body).toHaveValue("企画Bの下書き");
-  const uid = `org-e2e-${suffix}`;
-  const role = async (value: "student" | "organization") => {
-    await writeFirestoreDocument(`users/${uid}`, { role: { stringValue: value } }, ["role"]);
-  };
   try {
     await role("student");
     await expect(page.getByRole("navigation", { name: "メインナビゲーション" })).toBeVisible();
@@ -2923,6 +3157,8 @@ test("student can open the planning dashboard and submit an event plan", async (
       id, title: "確認 " + id, eventTitle: "回答の切替", deadline, audience: "confirmed",
       questions: [{kind: "text", label: "連絡事項", options: []}],
     }));
+    let answerUnavailable = true;
+    let olderUnavailable = true;
     const saved = new Map<string, string[]>();
     const saving = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
@@ -2932,9 +3168,14 @@ test("student can open the planning dashboard and submit an event plan", async (
       if (data.eventId !== eventId) return route.continue();
       const result = (value: unknown) => route.fulfill({json: {result: value}});
       switch (data.action) {
-        case "pollPage": return result({polls, next: null});
+        case "pollPage":
+          if (data.after && olderUnavailable) return route.fulfill({status: 503, json: {error: {status: "UNAVAILABLE"}}});
+          return result(data.after ? {polls: [], next: null} : {polls, next: "older"});
+
         case "pollGet": return result(polls.find(poll => poll.id === data.pollId));
-        case "pollAnswer": return result({answers: saved.get(data.pollId) ?? null});
+        case "pollAnswer":
+          if (answerUnavailable) return route.fulfill({status: 503, json: {error: {status: "UNAVAILABLE"}}});
+          return result({answers: saved.get(data.pollId) ?? null});
         case "pollRespond": {
           started.resolve();
           await saving.promise;
@@ -2954,6 +3195,9 @@ test("student can open the planning dashboard and submit an event plan", async (
       const dialog = page.getByRole("dialog", {name: "追加アンケート"});
       const answers = dialog.getByRole("textbox", {name: "連絡事項"});
       const picker = dialog.getByRole("combobox", {name: "追加アンケート"});
+      await expect(dialog.getByRole("alert").filter({hasText: "保存済みの回答を取得できませんでした"})).toBeVisible();
+      answerUnavailable = false;
+      await dialog.getByRole("button", {name: /保存済みの回答.*再試行/}).click();
       const save = dialog.getByRole("button", {name: "回答を保存"});
       await save.click();
       await expect(dialog.getByRole("alert")).toContainText("設問1");
@@ -2966,6 +3210,12 @@ test("student can open the planning dashboard and submit an event plan", async (
       await expect(answers).toHaveValue("");
       await expect(answers).toBeEnabled();
       await answers.fill("次の回答の下書き");
+      await dialog.getByRole("button", {name: "過去のアンケートを読み込む"}).click();
+      await expect(dialog.getByRole("alert").filter({hasText: "追加のアンケートを取得できませんでした"})).toBeVisible();
+      await expect(answers).toHaveValue("次の回答の下書き");
+      olderUnavailable = false;
+      await dialog.getByRole("button", {name: /追加のアンケート.*再試行/}).click();
+      await expect(dialog.getByRole("button", {name: /追加のアンケート.*再試行/})).toBeHidden();
       saving.resolve();
       await expect.poll(() => saved.get("first")).toEqual(["最初の回答"]);
       await expect(answers).toHaveValue("次の回答の下書き");
@@ -3033,12 +3283,13 @@ test("student can open the planning dashboard and submit an event plan", async (
       const original = "export const subscribeStudentApplications =";
       expect(source).toContain(original);
       await route.fulfill({response,body:source.replace(original,"const subscribeRealApplications =") + `
-        export const subscribeStudentApplications = (uid, onValue, onError, limit, onHasMore) =>
+        export const subscribeStudentApplications = (uid, onValue, onError, limit, onHasMore, onCache) =>
           subscribeRealApplications(uid, (apps) => {
             onValue(Array.from({length:31}, (_, i) => ({
               ...apps[0], id:"example-app-" + i, eventId:"example-event-" + i, status:"confirmed",
+              latestChangeImportant:false,
             })));
-          }, onError, limit, onHasMore);
+          }, onError, limit, onHasMore, onCache);
       `});
     });
     let retry = false;

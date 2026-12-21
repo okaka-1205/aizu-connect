@@ -63,8 +63,35 @@ function EventTasks({ event, refreshKey, onInquiry, onCheckIn }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const requests = useRef({generation:0});
+  const [now, setNow] = useState(Date.now);
+  const start = event.startAt?.toMillis() ?? NaN;
+  const end = event.endAt?.toMillis();
+  const period = checkInPeriod(start, end);
+  const opensAt = period?.opensAt;
+  const closesAt = period?.closesAt;
+  const checkInOpen = checkInWindow(start, end, now);
+  const requests = useRef({generation: 0});
   const busyRef = useRef(false);
+
+  useEffect(() => {
+    if (opensAt === undefined || closesAt === undefined) return;
+    let timer: number;
+    const update = () => {
+      window.clearTimeout(timer);
+      const clock = Date.now();
+      setNow(clock);
+      const boundary = clock < opensAt ? opensAt : closesAt + 1;
+      if (boundary > clock) {
+        timer = window.setTimeout(update, Math.min(boundary - clock, 2_147_483_647));
+      }
+    };
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [opensAt, closesAt]);
 
   useEffect(() => {
     const cycle = requests.current;
@@ -94,7 +121,7 @@ function EventTasks({ event, refreshKey, onInquiry, onCheckIn }: {
       busyRef.current = false;
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [event.id, refreshKey, attempt]);
+  }, [event.id, refreshKey, attempt, checkInOpen]);
 
   async function more(after: Cursor) {
     if (busyRef.current) return;
@@ -119,7 +146,6 @@ function EventTasks({ event, refreshKey, onInquiry, onCheckIn }: {
     }
   }
 
-  const period = checkInPeriod(event.startAt?.toMillis() ?? NaN, event.endAt?.toMillis());
   return (
     <section className="event-tool-stack" aria-label={`「${event.title}」の返信と受付`}>
       <h3>{event.title}</h3>
@@ -138,7 +164,7 @@ function EventTasks({ event, refreshKey, onInquiry, onCheckIn }: {
           {page.next && <button type="button" disabled={busy} onClick={() => void more(page.next!)}>
             このイベントの残りの問い合わせを読む
           </button>}
-          {page.checkInPending !== null && (
+          {checkInOpen && page.checkInPending !== null && (
             <>
               {period && <p>受付終了 {date.format(period.closesAt)}（日本時間）</p>}
               <button type="button" onClick={onCheckIn}>受付待ち {page.checkInPending}人 · 受付を開く</button>

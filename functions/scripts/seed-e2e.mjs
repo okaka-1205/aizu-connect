@@ -270,6 +270,11 @@ await Promise.all(
       displayName: `E2E主催団体 ${variant}`,
     }),
     ensureUser({
+      uid: `org-report-e2e-${variant}`,
+      email: `org-report-e2e-${variant}@example.com`,
+      displayName: `E2E 活動報告 ${variant}`,
+    }),
+    ensureUser({
       uid: `admin-e2e-${variant}`,
       email: `admin-e2e-${variant}@aizu-connect.local`,
       displayName: `Aizu Connect 運営 ${variant}`,
@@ -622,6 +627,27 @@ for (const variant of variantKeys) {
     contactEmail: `org-e2e-${variant}@example.com`,
     status: "active",
     createdBy: isolatedOrganizationId,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  });
+  // The report test switches roles while a draft is open.
+  const reportOrganizationId = `org-report-e2e-${variant}`;
+  const reportOrganizationName = `E2E 活動報告 ${displayVariant}`;
+  const reportOrganizationEmail = `${reportOrganizationId}@example.com`;
+  batch.set(db.doc(`users/${reportOrganizationId}`), userDoc({
+    uid: reportOrganizationId,
+    role: "organization",
+    email: reportOrganizationEmail,
+    displayName: reportOrganizationName,
+    organizationId: reportOrganizationId,
+    organizationName: reportOrganizationName,
+  }));
+  batch.set(db.doc(`organizations/${reportOrganizationId}`), {
+    id: reportOrganizationId,
+    displayName: reportOrganizationName,
+    contactEmail: reportOrganizationEmail,
+    status: "active",
+    createdBy: reportOrganizationId,
     createdAt: timestamp,
     updatedAt: timestamp,
   });

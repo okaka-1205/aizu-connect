@@ -1,3 +1,4 @@
+import { ReadFeedback, type ReadPhase } from "../../components/ui/ReadFeedback";
 import {
   CalendarDays,
   Check,
@@ -50,6 +51,8 @@ export function ActivityTab(props: {
   onCancelApplication: (application: EventApplication) => void;
   onCheckIn: (application: EventApplication, code: string) => Promise<void>;
   hasMoreApplications?: boolean;
+  applicationsPhase: ReadPhase;
+  retryApplications: () => void;
   onLoadMoreApplications?: () => void;
   hasMoreActivities?: boolean;
   onLoadMoreActivities?: () => void;
@@ -113,7 +116,7 @@ export function ActivityTab(props: {
           <h1>参加履歴</h1>
         </div>
         <div className="activity-total">
-          <strong>{props.applications.length}</strong>
+          <strong>{props.applications.length || (props.applicationsPhase === "ready" ? 0 : "—")}</strong>
           <span>申請</span>
         </div>
       </div>
@@ -154,15 +157,18 @@ export function ActivityTab(props: {
           action="イベントを探す"
           onClick={() => props.setActiveTab("search")}
         />
+        <ReadFeedback phase={props.applicationsPhase}
+          loading={props.applications.length ? "申込状況を更新中です。" : "申込状況を読み込み中です。"}
+          error="申込状況を取得できませんでした。"
+          onRetry={props.retryApplications}
+          empty={!visibleApplications.length ? (props.hasMoreApplications
+            ? "読み込んだ範囲に該当する申込・参加はありません。"
+            : activityView === "history" ? "これまでの申請・参加はありません。" : "まだ参加予定はありません。") : undefined}
+        />
         <div className="application-list activity-upcoming-list">
-          {visibleApplications.length === 0 ? (
+          {!visibleApplications.length && props.applicationsPhase === "ready" ? (
             <div className="empty-inline">
               <CalendarDays size={26} />
-              <p>
-                {activityView === "history"
-                  ? "これまでの申請・参加はありません。"
-                  : "まだ参加予定はありません。"}
-              </p>
               <button
                 type="button"
                 onClick={() => props.setActiveTab("search")}
@@ -343,6 +349,7 @@ export function ActivityTab(props: {
             className="secondary-action"
             type="button"
             onClick={props.onLoadMoreApplications}
+            disabled={props.applicationsPhase !== "ready"}
           >
             <History size={15} />
             過去の申請をさらに50件読み込む
